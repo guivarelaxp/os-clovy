@@ -44,3 +44,23 @@ describe.each(preparers)("%s", (file) => {
     expect(source).not.toContain("windows-powershell-env.mjs");
   });
 });
+
+// Tauri runs the bundle signCommand (powershell.exe windows-sign.ps1) with the
+// build's environment; with PowerShell 7's PSModulePath it failed "failed to
+// run powershell.exe" (release run 46818888385). build-windows.ps1 hides the
+// variable only around the Tauri build and restores it afterwards.
+describe("scripts/build-windows.ps1", () => {
+  const script = readFileSync("scripts/build-windows.ps1", "utf8");
+
+  it("runs the Tauri build without PSModulePath and restores it", () => {
+    const build = script.indexOf("& node scripts/tauri-build.mjs");
+    expect(build).toBeGreaterThan(-1);
+    const before = script.slice(0, build);
+    const after = script.slice(build);
+    const saved = before.lastIndexOf("$savedPSModulePath = $env:PSModulePath");
+    expect(saved).toBeGreaterThan(-1);
+    expect(before.slice(saved)).toContain("Remove-Item Env:PSModulePath");
+    expect(before.slice(saved)).toMatch(/try \{\s*$/);
+    expect(after).toMatch(/finally \{\s*\$env:PSModulePath = \$savedPSModulePath\s*\}/);
+  });
+});

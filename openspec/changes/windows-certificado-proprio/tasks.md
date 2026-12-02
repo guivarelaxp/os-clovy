@@ -13,6 +13,7 @@
 - [x] 2.4 Build Windows: `powershell.exe` iniciado a partir do PowerShell 7 herdava o `PSModulePath` e carregava o `Microsoft.PowerShell.Archive` do 7 (`Expand-Archive` falhou com "Cannot find an overload for ExtractToDirectory" no run 46811246017). `prepare-agent-browser`, `prepare-agent-desktop` e `prepare-windows-mcp` removem a variável ao iniciar `powershell.exe` (função embutida em cada um, para os digests de proveniência já rastreados cobrirem a mudança); `src/test/windows-powershell-env.test.mjs` falhou antes (RED) e passa (GREEN)
 - [x] 2.5 Build Windows: `src-tauri/src/computer_use_owned_runtime.rs` tem digest fixado em `agent-desktop-pin.json`, mas não tinha `eol=lf`; o checkout CRLF do runner deu "Owned browser runtime source digest mismatch" (run 46814129167). Regra adicionada ao `.gitattributes`; `src/test/pinned-digest-line-endings.test.mjs` confere `git check-attr eol` dos quatro arquivos com digest fixado (RED → GREEN)
 - [x] 2.6 Build Windows: o upstream do agent-desktop não tem `.gitattributes`, e o `git archive` aplicava o `core.autocrlf=true` global do runner, gerando `Cargo.lock` com CRLF ("Archived lock differs from pinned source", run 46816608186). `prepare-agent-desktop.mjs` arquiva com `-c core.autocrlf=false`; teste em `pinned-digest-line-endings.test.mjs` (RED → GREEN); comportamento do `git archive` reproduzido localmente (CRLF com `true`, LF com `false`)
+- [x] 2.7 Build Windows: o `signCommand` do Tauri (`powershell.exe windows-sign.ps1`) herdava o `PSModulePath` do PowerShell 7 e falhou com "failed to run powershell.exe" ao assinar `clovy.exe` (run 46818888385), enquanto as assinaturas com ambiente filtrado passaram. `build-windows.ps1` remove a variável só durante o build do Tauri e a restaura no `finally`; teste em `windows-powershell-env.test.mjs` (RED → GREEN)
 
 ## 3. Release com Windows
 
@@ -22,6 +23,7 @@
   > v0.1.11 (run 46811246017) não publicou: passo do certificado passou; Windows falhou na extração do Chrome (tarefa 2.4); macOS cancelado por falta de runner arm64. Segue como v0.1.12.
   > v0.1.12 (run 46814129167) não publicou: extração do Chrome passou; Windows falhou no digest do runtime (tarefa 2.5); macOS de novo sem runner. Segue como v0.1.13.
   > v0.1.13 (run 46816608186) não publicou: digest do runtime passou; Windows falhou no lock arquivado do agent-desktop (tarefa 2.6); macOS sem runner. Segue como v0.1.14.
+  > v0.1.14 (run 46818888385) não publicou: macOS passou; Windows compilou e assinou os auxiliares, mas falhou na assinatura do `clovy.exe` pelo Tauri (tarefa 2.7). Segue como v0.1.15.
 - [ ] 3.3 `latest.json` (endereço novo e antigo) mostra a versão publicada com `darwin-aarch64`, `darwin-x86_64` e `windows-x86_64`
 
 ## Workflow follow-up

@@ -114,7 +114,17 @@ try {
   if ($hasUpdaterKey) {
     $tauriArgs += @("--config", "src-tauri/tauri.windows.conf.json", "--config", "src-tauri/tauri.release.conf.json")
   }
-  & node scripts/tauri-build.mjs @tauriArgs
+  # Tauri starts the signCommand (Windows PowerShell 5.1) with this environment;
+  # PowerShell 7's PSModulePath makes 5.1 load .NET Core module builds and
+  # Get-AuthenticodeSignature fails. Hide it only for the Tauri build.
+  $savedPSModulePath = $env:PSModulePath
+  Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+  try {
+    & node scripts/tauri-build.mjs @tauriArgs
+  }
+  finally {
+    $env:PSModulePath = $savedPSModulePath
+  }
   if ($LASTEXITCODE -ne 0) { throw "Signed Tauri release build failed." }
 
   $installers = @(Get-ChildItem -LiteralPath $nsisDirectory -File -Filter "*-setup.exe")
