@@ -169,7 +169,10 @@ The source commit, patches and immutable Chrome archive digest are recorded in
 `scripts/agent-browser/manifest.json`; no runtime installer or global browser
 lookup is used. The private host receives Authenticode signing through
 `scripts/windows-sign.ps1` when the Windows signing certificate is configured;
-Chrome keeps its vendor signatures. Unsigned local packaging follows the
+Chrome files keep a valid vendor signature, and the unsigned Chrome for Testing
+binaries are signed with the same publisher during preparation, before the
+inventory, because the Tauri bundler would otherwise sign them in place and
+change the verified bytes. Unsigned local packaging follows the
 existing Windows release policy. `pnpm browser:prepare -- --release --check`
 verifies the exact staged files before bundling. Native installation, signature,
 process-job teardown and persistent-login acceptance remain Windows checks.

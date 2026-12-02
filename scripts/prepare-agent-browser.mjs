@@ -296,7 +296,12 @@ try {
     );
     if (process.platform === "darwin") signMac(stage);
     if (process.platform === "win32" && identity !== null) {
+      // The private engine always carries the Clovy publisher. Chrome files
+      // keep a valid vendor signature; unsigned Chrome for Testing binaries are
+      // signed here because the bundler would otherwise sign them in place.
+      const engine = path.join(stage, pin.engine);
       for (const file of windowsSigningTargets(stage)) {
+        if (file !== engine && windowsSignatureIsValid(file)) continue;
         run("powershell.exe", [
           "-NoProfile",
           "-File",
@@ -434,6 +439,24 @@ function verifyWindowsSignature(file, identity) {
       },
     },
   );
+}
+function windowsSignatureIsValid(file) {
+  const result = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      'if ((Get-AuthenticodeSignature -LiteralPath $env:CLOVY_BROWSER_SIGNATURE_FILE).Status -ne "Valid") { exit 1 }',
+    ],
+    {
+      cwd: root,
+      stdio: "ignore",
+      env: windowsPowerShellEnv({ ...process.env, CLOVY_BROWSER_SIGNATURE_FILE: file }),
+    },
+  );
+  if (result.error) throw result.error;
+  return result.status === 0;
 }
 function signMac(directory) {
   const identity = signingIdentity();

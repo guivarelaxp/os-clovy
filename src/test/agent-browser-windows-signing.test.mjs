@@ -44,14 +44,25 @@ describe("windowsSigningTargets", () => {
 });
 
 describe("Windows browser preparation", () => {
-  it("signs and verifies every portable executable of the stage, not only the engine", () => {
-    const source = readFileSync("scripts/prepare-agent-browser.mjs", "utf8");
-    const branch = source.slice(
-      source.indexOf('if (process.platform === "win32" && identity !== null) {'),
-      source.indexOf("const provenance = {"),
+  const source = readFileSync("scripts/prepare-agent-browser.mjs", "utf8");
+  const branchStart = source.indexOf('if (process.platform === "win32" && identity !== null) {');
+  const loopStart = source.indexOf("for (const file of windowsSigningTargets(stage))", branchStart);
+  const inventoryAt = source.indexOf("files: await inventory(stage)", branchStart);
+  const loop = source.slice(loopStart, source.indexOf("const provenance = {", branchStart));
+
+  it("signs and verifies each portable executable inside the loop, before the inventory", () => {
+    expect(branchStart).toBeGreaterThan(-1);
+    expect(loopStart).toBeGreaterThan(branchStart);
+    expect(inventoryAt).toBeGreaterThan(loopStart);
+    expect(loop).toContain('"scripts/windows-sign.ps1"');
+    expect(loop).toMatch(/"scripts\/windows-sign\.ps1"\),\s*file,\s*\]\)/);
+    expect(loop).toContain("verifyWindowsSignature(file, identity)");
+  });
+
+  it("keeps a valid vendor signature on browser files other than the private engine", () => {
+    expect(loop).toContain("if (file !== engine && windowsSignatureIsValid(file)) continue;");
+    expect(loop.indexOf("windowsSignatureIsValid(file)")).toBeLessThan(
+      loop.indexOf('"scripts/windows-sign.ps1"'),
     );
-    expect(branch).toContain("for (const file of windowsSigningTargets(stage))");
-    expect(branch).toContain("verifyWindowsSignature(file, identity)");
-    expect(branch).not.toContain("path.join(stage, pin.engine)");
   });
 });
