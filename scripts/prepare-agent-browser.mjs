@@ -26,7 +26,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { acquirePreparationLock } from "./agent-browser/preparation-lock.mjs";
-import { windowsSigningIdentity } from "./agent-browser/windows-signing.mjs";
+import { windowsSigningIdentity, windowsSigningTargets } from "./agent-browser/windows-signing.mjs";
 
 // Windows PowerShell 5.1 (powershell.exe) started from PowerShell 7 inherits a
 // PSModulePath that lists PowerShell 7's modules first, so it loads module
@@ -296,13 +296,15 @@ try {
     );
     if (process.platform === "darwin") signMac(stage);
     if (process.platform === "win32" && identity !== null) {
-      run("powershell.exe", [
-        "-NoProfile",
-        "-File",
-        path.join(root, "scripts/windows-sign.ps1"),
-        path.join(stage, pin.engine),
-      ]);
-      verifyWindowsSignature(path.join(stage, pin.engine), identity);
+      for (const file of windowsSigningTargets(stage)) {
+        run("powershell.exe", [
+          "-NoProfile",
+          "-File",
+          path.join(root, "scripts/windows-sign.ps1"),
+          file,
+        ]);
+        verifyWindowsSignature(file, identity);
+      }
     }
     const provenance = {
       schemaVersion: 1,
