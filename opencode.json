@@ -2,10 +2,7 @@
   "mcp": {
     "trail": {
       "type": "local",
-      "command": [
-        "trail",
-        "mcp"
-      ],
+      "command": ["trail", "mcp"],
       "enabled": true
     }
   }
