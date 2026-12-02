@@ -27,7 +27,17 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { acquirePreparationLock } from "./agent-browser/preparation-lock.mjs";
 import { windowsSigningIdentity } from "./agent-browser/windows-signing.mjs";
-import { windowsPowerShellEnv } from "./windows-powershell-env.mjs";
+
+// Windows PowerShell 5.1 (powershell.exe) started from PowerShell 7 inherits a
+// PSModulePath that lists PowerShell 7's modules first, so it loads module
+// builds made for .NET Core (Expand-Archive failed with "Cannot find an
+// overload for ExtractToDirectory"). Without the variable, Windows PowerShell
+// rebuilds its own default module path.
+function windowsPowerShellEnv(env = process.env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => key.toLowerCase() !== "psmodulepath"),
+  );
+}
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const definition = path.join(root, "scripts/agent-browser");

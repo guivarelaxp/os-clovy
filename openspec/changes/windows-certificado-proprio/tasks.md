@@ -10,7 +10,7 @@
 - [x] 2.1 Criar `src/test/windows-release-certificate.test.mjs` exigindo, no script de preparação, a confiança em `LocalMachine\Root` e `LocalMachine\TrustedPublisher` condicionada a `Subject -eq Issuer`, depois da checagem de runner efêmero; ver falhar (RED)
 - [x] 2.2 Implementar no `scripts/prepare-windows-release-certificate.ps1`; teste passa (GREEN) e o script continua recusando execução fora do runner hospedado
 - [x] 2.3 Atualizar `docs/release-windows.md` com o certificado próprio e a importação do `.cer` no Windows do dono
-- [x] 2.4 Build Windows: `powershell.exe` iniciado a partir do PowerShell 7 herdava o `PSModulePath` e carregava o `Microsoft.PowerShell.Archive` do 7 (`Expand-Archive` falhou com "Cannot find an overload for ExtractToDirectory" no run 46811246017). `scripts/windows-powershell-env.mjs` remove a variável nas chamadas a `powershell.exe` de `prepare-agent-browser`, `prepare-agent-desktop` e `prepare-windows-mcp`; `src/test/windows-powershell-env.test.mjs` falhou antes (RED) e passa (GREEN)
+- [x] 2.4 Build Windows: `powershell.exe` iniciado a partir do PowerShell 7 herdava o `PSModulePath` e carregava o `Microsoft.PowerShell.Archive` do 7 (`Expand-Archive` falhou com "Cannot find an overload for ExtractToDirectory" no run 46811246017). `prepare-agent-browser`, `prepare-agent-desktop` e `prepare-windows-mcp` removem a variável ao iniciar `powershell.exe` (função embutida em cada um, para os digests de proveniência já rastreados cobrirem a mudança); `src/test/windows-powershell-env.test.mjs` falhou antes (RED) e passa (GREEN)
 
 ## 3. Release com Windows
 
