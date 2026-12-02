@@ -27,6 +27,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { acquirePreparationLock } from "./agent-browser/preparation-lock.mjs";
 import { windowsSigningIdentity } from "./agent-browser/windows-signing.mjs";
+import { windowsPowerShellEnv } from "./windows-powershell-env.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const definition = path.join(root, "scripts/agent-browser");
@@ -98,6 +99,9 @@ const run = (command, argv, options = {}) => {
     encoding: "utf8",
     stdio: options.input ? ["pipe", "inherit", "inherit"] : "inherit",
     ...options,
+    ...(command === "powershell.exe"
+      ? { env: windowsPowerShellEnv(options.env ?? process.env) }
+      : {}),
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed (${result.status})`);

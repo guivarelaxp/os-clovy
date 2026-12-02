@@ -21,6 +21,7 @@ import {
   verifyEngineArtifact,
 } from "./agent-desktop-artifact.mjs";
 import { resolveDevSigningIdentity, signatureSatisfies } from "./dev-signing-identity.mjs";
+import { windowsPowerShellEnv } from "./windows-powershell-env.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pin = JSON.parse(readFileSync(join(root, "src-tauri", "agent-desktop-pin.json"), "utf8"));
@@ -328,7 +329,7 @@ function verifySignature(executable) {
 function run(command, argv, cwd, capture = false, env = process.env) {
   const result = spawnSync(command, argv, {
     cwd,
-    env,
+    env: command === "powershell.exe" ? windowsPowerShellEnv(env) : env,
     encoding: "utf8",
     stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
     shell: false,

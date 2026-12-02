@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { windowsPowerShellEnv } from "./windows-powershell-env.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -78,6 +79,7 @@ export function verifyRelayManifest(manifest, { repo, executable, target, profil
 function step(command, args, capture = false) {
   const result = spawnSync(command, args, {
     cwd: root,
+    env: command === "powershell.exe" ? windowsPowerShellEnv() : process.env,
     shell: false,
     encoding: "utf8",
     stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",

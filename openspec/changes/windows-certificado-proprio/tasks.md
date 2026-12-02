@@ -10,12 +10,15 @@
 - [x] 2.1 Criar `src/test/windows-release-certificate.test.mjs` exigindo, no script de preparação, a confiança em `LocalMachine\Root` e `LocalMachine\TrustedPublisher` condicionada a `Subject -eq Issuer`, depois da checagem de runner efêmero; ver falhar (RED)
 - [x] 2.2 Implementar no `scripts/prepare-windows-release-certificate.ps1`; teste passa (GREEN) e o script continua recusando execução fora do runner hospedado
 - [x] 2.3 Atualizar `docs/release-windows.md` com o certificado próprio e a importação do `.cer` no Windows do dono
+- [x] 2.4 Build Windows: `powershell.exe` iniciado a partir do PowerShell 7 herdava o `PSModulePath` e carregava o `Microsoft.PowerShell.Archive` do 7 (`Expand-Archive` falhou com "Cannot find an overload for ExtractToDirectory" no run 46811246017). `scripts/windows-powershell-env.mjs` remove a variável nas chamadas a `powershell.exe` de `prepare-agent-browser`, `prepare-agent-desktop` e `prepare-windows-mcp`; `src/test/windows-powershell-env.test.mjs` falhou antes (RED) e passa (GREEN)
 
 ## 3. Release com Windows
 
-- [ ] 3.1 Commit de entrega com gate `review-pair.sh --staged --gate` e `--verify-receipt`; push
-- [ ] 3.2 `CLOVY_RELEASE_PLATFORMS=all`; `pnpm version:bump 0.1.11`, commit `release: v0.1.11`, tag `v0.1.11`; workflow `release` conclui com Mac e Windows
-- [ ] 3.3 `latest.json` (endereço novo e antigo) mostra `0.1.11` com `darwin-aarch64`, `darwin-x86_64` e `windows-x86_64`
+- [x] 3.1 Commit de entrega com gate `review-pair.sh --staged --gate` e `--verify-receipt`; push
+  > `036a74fe` + `80a1e0a5` + `1c36f684`, gate exit 0 (OpenQodex + fallback; `ocr` falhou por configuração), recibo `.tmp/verify/windows-certificado-proprio/review-pair/1/`.
+- [ ] 3.2 `CLOVY_RELEASE_PLATFORMS=all`; release com Mac e Windows conclui no workflow `release`
+  > v0.1.11 (run 46811246017) não publicou: passo do certificado passou; Windows falhou na extração do Chrome (tarefa 2.4); macOS cancelado por falta de runner arm64. Segue como v0.1.12.
+- [ ] 3.3 `latest.json` (endereço novo e antigo) mostra a versão publicada com `darwin-aarch64`, `darwin-x86_64` e `windows-x86_64`
 
 ## Workflow follow-up
 
