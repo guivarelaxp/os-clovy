@@ -26,7 +26,7 @@ function windowsPowerShellEnv(env = process.env) {
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
-export function sourceDigest(repo) {
+function sourceFiles(repo) {
   const files = [
     "src-tauri/Cargo.toml",
     "src-tauri/Cargo.lock",
@@ -43,14 +43,33 @@ export function sourceDigest(repo) {
     }
   };
   walk("src-tauri/src");
+  return files.sort();
+}
+export function sourceDigest(repo) {
   const hash = createHash("sha256");
-  for (const file of files.sort())
+  for (const file of sourceFiles(repo))
     hash
       .update(file)
       .update("\0")
       .update(readFileSync(join(repo, file)))
       .update("\0");
   return hash.digest("hex");
+}
+// Per-file digests only explain a sourceSha256 mismatch; they never decide it.
+function sourceFileDigests(repo) {
+  return Object.fromEntries(sourceFiles(repo).map((file) => [file, sha256(join(repo, file))]));
+}
+export function relayManifest({ repo, executable, target, profile, publisher }) {
+  return {
+    schema: 1,
+    executable: "clovy-mcp.exe",
+    target,
+    profile,
+    publisher,
+    sourceSha256: sourceDigest(repo),
+    sourceFiles: sourceFileDigests(repo),
+    executableSha256: sha256(executable),
+  };
 }
 export function relayArtifact(events, targetDirectory, target, profile) {
   const directory = { dev: "debug", test: "debug", bench: "release" }[profile] ?? profile;
@@ -71,19 +90,28 @@ export function relayArtifact(events, targetDirectory, target, profile) {
   return expected;
 }
 export function verifyRelayManifest(manifest, { repo, executable, target, profile, publisher }) {
-  if (
-    manifest.schema !== 1 ||
-    manifest.target !== target ||
-    manifest.profile !== profile ||
-    manifest.executable !== "clovy-mcp.exe" ||
-    manifest.publisher !== publisher ||
-    manifest.sourceSha256 !== sourceDigest(repo) ||
-    manifest.executableSha256 !== sha256(executable) ||
-    statSync(executable).size < 2 ||
-    readFileSync(executable).subarray(0, 2).toString() !== "MZ"
-  )
+  const mismatches = [];
+  if (manifest.schema !== 1) mismatches.push("schema");
+  if (manifest.target !== target) mismatches.push("target");
+  if (manifest.profile !== profile) mismatches.push("profile");
+  if (manifest.executable !== "clovy-mcp.exe") mismatches.push("executable");
+  if (manifest.publisher !== publisher) mismatches.push("publisher");
+  if (manifest.sourceSha256 !== sourceDigest(repo)) {
+    const current = sourceFileDigests(repo);
+    const recorded = manifest.sourceFiles ?? {};
+    const changed = [...new Set([...Object.keys(current), ...Object.keys(recorded)])]
+      .filter((file) => current[file] !== recorded[file])
+      .sort();
+    mismatches.push(
+      manifest.sourceFiles ? `sourceSha256 (changed: ${changed.join(", ")})` : "sourceSha256",
+    );
+  }
+  if (manifest.executableSha256 !== sha256(executable)) mismatches.push("executableSha256");
+  if (statSync(executable).size < 2 || readFileSync(executable).subarray(0, 2).toString() !== "MZ")
+    mismatches.push("PE header");
+  if (mismatches.length)
     throw new Error(
-      "MCP relay bytes/provenance do not match this source, target, profile and publisher",
+      `MCP relay bytes/provenance do not match this source, target, profile and publisher: ${mismatches.join(", ")}`,
     );
 }
 function step(command, args, capture = false) {
@@ -194,12 +222,10 @@ export function main(args) {
   copyFileSync(artifact, executable);
   powershell("windows-sign.ps1");
   powershell("windows-authenticode.ps1", ["-ExpectedThumbprint", publisher]);
-  if (sourceSha256 !== sourceDigest(root))
+  const manifest = relayManifest({ repo: root, executable, target, profile, publisher });
+  if (manifest.sourceSha256 !== sourceSha256)
     throw new Error("Sources changed while the MCP relay was built");
-  writeFileSync(
-    manifestPath,
-    `${JSON.stringify({ schema: 1, executable: "clovy-mcp.exe", target, profile, publisher, sourceSha256, executableSha256: sha256(executable) }, null, 2)}\n`,
-  );
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
