@@ -25,6 +25,18 @@ try {
   if ($signer.NotAfter -le [DateTime]::UtcNow -or $signer.NotBefore -gt [DateTime]::UtcNow) { throw "The signing certificate is outside its validity period." }
   $thumbprint = $signer.Thumbprint
   if ($thumbprint -notmatch '^[0-9A-Fa-f]{40}$') { throw "The signing certificate has no usable thumbprint." }
+  # The owner's self-signed certificate only verifies as Valid where it is trusted.
+  # Trust its public part on this disposable runner alone; a CA-issued
+  # certificate keeps its public chain and is never added to the roots.
+  if ($signer.Subject -eq $signer.Issuer) {
+    $publicCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($signer.RawData)
+    foreach ($storePath in @("Cert:\LocalMachine\Root", "Cert:\LocalMachine\TrustedPublisher")) {
+      $store = [System.Security.Cryptography.X509Certificates.X509Store]::new((Split-Path -Leaf $storePath), "LocalMachine")
+      $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+      try { $store.Add($publicCertificate) } finally { $store.Close() }
+    }
+    Write-Host "Trusted the owner's self-signed signing certificate on this ephemeral runner."
+  }
   Add-Content -LiteralPath $env:GITHUB_ENV -Value "WINDOWS_CERTIFICATE_THUMBPRINT=$thumbprint" -Encoding utf8
   $sdkRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
   $signTools = @(Get-ChildItem -LiteralPath $sdkRoot -Filter signtool.exe -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq "x64" } | Sort-Object FullName -Descending)

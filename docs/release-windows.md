@@ -69,6 +69,27 @@ candidate; no certificate was imported on the implementation box. This native bu
 interactive Computer use acceptance have not run on the Linux implementation
 box; see [computer-use-support.md](computer-use-support.md).
 
+### The owner's self-signed certificate
+
+Since 2026-12-02 the secrets hold the owner's own self-signed code-signing
+certificate (`CN=guilhermexp`, RSA 3072, code-signing EKU, valid until
+2031-12-02), not one bought from a certificate authority. The owner keeps the
+PFX, its password and the public `windows-codesign.cer` outside the repository,
+in `~/.config/clovy/release-signing/` next to the updater key.
+
+A self-signed signature is only `Valid` where the certificate is trusted, so
+`prepare-windows-release-certificate.ps1` adds its public part to
+`Cert:\LocalMachine\Root` and `Cert:\LocalMachine\TrustedPublisher` of the
+disposable hosted runner when the signer is self-issued (subject equals
+issuer). A CA-issued certificate is never added to the roots.
+
+On the owner's Windows machine, import `windows-codesign.cer` once into
+"Trusted Root Certification Authorities" and "Trusted Publishers" (Local
+Machine). Without it the app installs and updates, but Windows shows an
+unknown publisher and Computer use refuses the helper, because
+`WinVerifyTrust` needs a trusted chain at run time. Replacing the certificate
+means updating both secrets and importing the new `.cer`.
+
 The installer installs `clovy.exe` under `$env:LOCALAPPDATA\Clovy` with the owner
 as publisher, per
 [ADR-0068](adr/0068-clovy-takes-its-own-identity-with-a-one-time-migration.md);

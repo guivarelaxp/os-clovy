@@ -13,9 +13,11 @@
 
 ## 3. Release no repositório novo
 
-- [ ] 3.1 Commit de entrega na `main` com gate `review-pair.sh --staged --gate` e `--verify-receipt`; push para `guivarelaxp/os-clovy`
-- [ ] 3.2 `pnpm version:bump 0.1.10`, commit `release: v0.1.10`, push da tag `v0.1.10`; workflow `release` conclui com sucesso em `guivarelaxp/os-clovy`
-- [ ] 3.3 `curl -sL` dos endereços antigo e novo de `latest.json` mostra `0.1.10`, e o `latest.json` novo aponta pacotes em `guivarelaxp/os-clovy`
+- [x] 3.1 Commit de entrega na `main` com gate `review-pair.sh --staged --gate` e `--verify-receipt`; push para `guivarelaxp/os-clovy`
+  > `a8ab5311` (troca de repositório) + `53b6679f` (`release: v0.1.10`), push 2026-12-01. Gate exit 6, 1 achado refutado; `--verify-receipt --commit HEAD` tree=ok. Recibo: `.tmp/verify/migrar-repositorio-guivarelaxp/review-pair/1/` (`findings-1.md`).
+- [ ] 3.2 Primeiro release publicado a partir de `guivarelaxp/os-clovy` com o endpoint novo; workflow `release` conclui com sucesso
+  > v0.1.10 (tag `53b6679f`, run 46791927509) não publicou: tentativa 1 falhou no Windows (variável `CLOVY_RELEASE_PLATFORMS` não veio na transferência; recriada), tentativas 2–4 canceladas por falta de runner macOS arm64 no GitHub. Substituída pela v0.1.11 (change `windows-certificado-proprio`), que leva também o endpoint novo.
+- [ ] 3.3 `curl -sL` dos endereços antigo e novo de `latest.json` mostra a versão publicada (v0.1.11), e o `latest.json` novo aponta pacotes em `guivarelaxp/os-clovy`
 
 ## Workflow follow-up
 
