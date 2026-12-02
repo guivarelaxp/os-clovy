@@ -1,8 +1,11 @@
 {
   "mcp": {
-    "graft": {
+    "trail": {
       "type": "local",
-      "command": ["graft", "mcp"],
+      "command": [
+        "trail",
+        "mcp"
+      ],
       "enabled": true
     }
   }
