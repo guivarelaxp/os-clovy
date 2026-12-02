@@ -27,7 +27,7 @@ describe("Clovy repository branding", () => {
       "**Repos:** `os-clovy`",
     );
     expect(read("docs/telemetry-p3a-implementation-plan.md")).toContain("desktop (os-clovy)");
-    expect(read("README.md")).toContain("git clone https://github.com/guilhermexp/os-clovy");
+    expect(read("README.md")).toContain("git clone https://github.com/guivarelaxp/os-clovy");
     expect(read("README.md")).not.toContain("clovy-demo.gif");
     expect(read("README.md")).not.toContain("https://june-api.opensoftware.co/verify");
   });

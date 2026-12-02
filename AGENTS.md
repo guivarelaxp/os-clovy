@@ -293,7 +293,7 @@ build scripts in `pnpm-workspace.yaml` — live in
 
 ## Fork guilhermexp (harness ~/orchestrator)
 
-This checkout is Guilherme's personal fork (`origin` = guilhermexp/os-clovy,
+This checkout is Guilherme's personal fork (`origin` = guivarelaxp/os-clovy, transferred from guilhermexp on 2026-12-01;
 the only remote). Issues and branches use the harness tickets, not `JUN-*`.
 
 - **OpenSpec** (`openspec/`, pt-BR) holds what to build for fork features;

@@ -4,7 +4,7 @@ Releases come from `.github/workflows/release.yml`
 ([ADR-0069](adr/0069-the-owner-publishes-own-releases-with-a-one-channel-updater.md)):
 by default, a tag `vX.Y.Z` (or a manual run naming it) builds the universal Mac
 app and the Windows installer, signs the updater packages with the owner's key and publishes
-a GitHub release on `guilhermexp/os-clovy` with `Clovy_universal.dmg`,
+a GitHub release on `guivarelaxp/os-clovy` with `Clovy_universal.dmg`,
 `Clovy.app.tar.gz`, its `.sig`, the Windows `*-setup.exe`, its `.sig` and
 `latest.json`. A manual run defaults to `dry_run=true`: it builds and keeps the
 files as run artifacts and publishes nothing.

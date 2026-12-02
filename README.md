@@ -126,7 +126,7 @@ before Cargo starts. Activity data uses the system credential store and remains
 encrypted on both supported platforms.
 
 ```sh
-git clone https://github.com/guilhermexp/os-clovy
+git clone https://github.com/guivarelaxp/os-clovy
 cd os-clovy
 cp .env.example .env
 sfw pnpm install

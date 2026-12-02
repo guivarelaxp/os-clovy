@@ -12,7 +12,7 @@ const platformConfigs = [
 // The owner's updater key (minisign key id), generated for release-propria.
 const OWNER_KEY_ID = "7C81D3CAB6D75836";
 const LATEST_MANIFEST =
-  "https://github.com/guilhermexp/os-clovy/releases/latest/download/latest.json";
+  "https://github.com/guivarelaxp/os-clovy/releases/latest/download/latest.json";
 
 describe("updater configuration", () => {
   it("trusts only the owner's public key and one stable manifest", () => {
