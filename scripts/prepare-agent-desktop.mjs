@@ -153,7 +153,9 @@ const actualSource = allocateEngineBuildSource(
   `${commit}-${pin.patchSha256}`,
   process.env.AGENT_DESKTOP_BUILD_DIR,
 );
-const archive = spawnSync("git", ["archive", "--format=tar", commit], {
+// Upstream has no .gitattributes: without this, a Windows runner's global
+// core.autocrlf=true makes git archive emit CRLF and the pinned bytes differ.
+const archive = spawnSync("git", ["-c", "core.autocrlf=false", "archive", "--format=tar", commit], {
   cwd: source,
   maxBuffer: 64 * 1024 * 1024,
 });

@@ -1,6 +1,6 @@
 [package]
 name = "clovy"
-version = "0.1.13"
+version = "0.1.14"
 description = "Clovy"
 authors = ["guilhermexp"]
 license = "MIT"
