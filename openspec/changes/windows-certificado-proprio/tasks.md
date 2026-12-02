@@ -11,6 +11,7 @@
 - [x] 2.2 Implementar no `scripts/prepare-windows-release-certificate.ps1`; teste passa (GREEN) e o script continua recusando execução fora do runner hospedado
 - [x] 2.3 Atualizar `docs/release-windows.md` com o certificado próprio e a importação do `.cer` no Windows do dono
 - [x] 2.4 Build Windows: `powershell.exe` iniciado a partir do PowerShell 7 herdava o `PSModulePath` e carregava o `Microsoft.PowerShell.Archive` do 7 (`Expand-Archive` falhou com "Cannot find an overload for ExtractToDirectory" no run 46811246017). `prepare-agent-browser`, `prepare-agent-desktop` e `prepare-windows-mcp` removem a variável ao iniciar `powershell.exe` (função embutida em cada um, para os digests de proveniência já rastreados cobrirem a mudança); `src/test/windows-powershell-env.test.mjs` falhou antes (RED) e passa (GREEN)
+- [x] 2.5 Build Windows: `src-tauri/src/computer_use_owned_runtime.rs` tem digest fixado em `agent-desktop-pin.json`, mas não tinha `eol=lf`; o checkout CRLF do runner deu "Owned browser runtime source digest mismatch" (run 46814129167). Regra adicionada ao `.gitattributes`; `src/test/pinned-digest-line-endings.test.mjs` confere `git check-attr eol` dos quatro arquivos com digest fixado (RED → GREEN)
 
 ## 3. Release com Windows
 
@@ -18,6 +19,7 @@
   > `036a74fe` + `80a1e0a5` + `1c36f684`, gate exit 0 (OpenQodex + fallback; `ocr` falhou por configuração), recibo `.tmp/verify/windows-certificado-proprio/review-pair/1/`.
 - [ ] 3.2 `CLOVY_RELEASE_PLATFORMS=all`; release com Mac e Windows conclui no workflow `release`
   > v0.1.11 (run 46811246017) não publicou: passo do certificado passou; Windows falhou na extração do Chrome (tarefa 2.4); macOS cancelado por falta de runner arm64. Segue como v0.1.12.
+  > v0.1.12 (run 46814129167) não publicou: extração do Chrome passou; Windows falhou no digest do runtime (tarefa 2.5); macOS de novo sem runner. Segue como v0.1.13.
 - [ ] 3.3 `latest.json` (endereço novo e antigo) mostra a versão publicada com `darwin-aarch64`, `darwin-x86_64` e `windows-x86_64`
 
 ## Workflow follow-up
