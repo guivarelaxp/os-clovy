@@ -1,4 +1,5 @@
 src-tauri/agent-desktop/Cargo.lock text eol=lf
 src-tauri/agent-desktop/** text eol=lf
 src-tauri/agent-desktop-pin.json text eol=lf
+src-tauri/Cargo.toml text eol=lf
 src-tauri/src/computer_use_owned_runtime.rs text eol=lf
