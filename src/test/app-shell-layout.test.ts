@@ -26,6 +26,14 @@ describe("app shell layout (JUN-237)", () => {
     expect(rule).toContain("grid-template-rows: minmax(0, 100%);");
   });
 
+  it("keeps the sidebar footer (Settings) pinned to the bottom", () => {
+    // The retired chat list (.sidebar-section, flex: 1) used to fill the space
+    // above the footer. With only the short nav left, the footer must claim the
+    // remaining height itself or Settings floats right under the last nav item.
+    const rule = cssRuleFor(".sidebar-footer");
+    expect(rule).toContain("margin-top: auto;");
+  });
+
   it("keeps the toast host out of the app shell grid", () => {
     // The sonner host renders a real in-flow <section>; inside .app-shell it
     // becomes a grid item and re-opens the bottom gap. It mounts in main.tsx,
