@@ -8,13 +8,17 @@ import { describe, expect, it } from "vitest";
 const pinnedSources = [
   "src-tauri/agent-desktop-pin.json",
   "src-tauri/agent-desktop/Cargo.lock",
+  "src-tauri/agent-desktop/patches/clovy-supervised-processes.patch",
   "src-tauri/agent-desktop/source-review.md",
   "src-tauri/src/computer_use_owned_runtime.rs",
 ];
 
 describe("pinned digest sources keep LF on every platform", () => {
-  it.each(pinnedSources)("%s is checked out with eol=lf", (file) => {
-    const output = execFileSync("git", ["check-attr", "eol", "--", file], { encoding: "utf8" });
-    expect(output.trim()).toBe(`${file}: eol: lf`);
+  it.each(pinnedSources)("%s is normalized text checked out with eol=lf", (file) => {
+    // A later -text or binary rule would keep "eol: lf" but stop normalization.
+    const output = execFileSync("git", ["check-attr", "text", "eol", "--", file], {
+      encoding: "utf8",
+    });
+    expect(output.trim().split("\n")).toEqual([`${file}: text: set`, `${file}: eol: lf`]);
   });
 });
