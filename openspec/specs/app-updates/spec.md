@@ -6,7 +6,7 @@ Define como o Clovy de release encontra, mostra, verifica e instala uma versão 
 ## Requirements
 
 ### Requirement: Fonte única e verificada de atualizações
-O build de release SHALL buscar atualizações só no manifesto `latest.json` do release mais recente (não prerelease) de `guilhermexp/os-clovy`, num único canal estável. O app MUST instalar um pacote só quando a assinatura dele for válida para a chave pública do updater embutida no app; pacote sem assinatura ou com assinatura de outra chave MUST ser recusado sem alterar a instalação.
+O build de release SHALL buscar atualizações só no manifesto `latest.json` do release mais recente (não prerelease) de `guivarelaxp/os-clovy`, num único canal estável. O app MUST instalar um pacote só quando a assinatura dele for válida para a chave pública do updater embutida no app; pacote sem assinatura ou com assinatura de outra chave MUST ser recusado sem alterar a instalação.
 
 #### Scenario: Atualização válida
 - **WHEN** o manifesto anuncia uma versão maior que a instalada, com pacote assinado pela chave do dono
@@ -22,6 +22,11 @@ O build de release SHALL buscar atualizações só no manifesto `latest.json` do
 - **WHEN** o manifesto anuncia a mesma versão ou uma menor
 - **THEN** o app não mostra aviso e, na verificação manual, informa que está atualizado
 - Test: unit — decisão de oferecer atualização por comparação de versão
+
+#### Scenario: App instalado antes da transferência
+- **WHEN** um app de release que ainda consulta `guilhermexp/os-clovy` verifica atualizações depois da transferência para `guivarelaxp/os-clovy`
+- **THEN** o GitHub redireciona o manifesto para o repositório novo e o app recebe a versão publicada lá, assinada pela mesma chave
+- Test: integration — `curl -sIL` do endereço antigo termina no `latest.json` de `guivarelaxp/os-clovy` com a versão nova
 
 ### Requirement: Quando o app verifica
 O build de release SHALL verificar ao abrir e quando o dono pede em Ajustes → Geral. Uma falha de rede ou de manifesto MUST NOT bloquear o app nem mostrar erro na verificação automática; na verificação manual o erro SHALL aparecer. O build dev MUST NOT verificar nem oferecer atualização.

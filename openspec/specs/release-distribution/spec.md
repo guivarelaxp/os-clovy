@@ -6,7 +6,7 @@ Define como uma versão do Clovy vira um release publicado no repositório do do
 ## Requirements
 
 ### Requirement: Gatilho e consistência de versão
-Um release SHALL ser gerado por push de tag `vX.Y.Z` em `guilhermexp/os-clovy` ou por disparo manual informando essa tag. O workflow MUST falhar antes de qualquer build quando a tag não bater com a versão de `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` e `src-tauri/tauri.conf.json`, ou quando um release com essa tag já existir.
+Um release SHALL ser gerado por push de tag `vX.Y.Z` em `guivarelaxp/os-clovy` ou por disparo manual informando essa tag. O workflow MUST falhar antes de qualquer build quando a tag não bater com a versão de `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` e `src-tauri/tauri.conf.json`, ou quando um release com essa tag já existir.
 
 #### Scenario: Tag igual à versão
 - **WHEN** os quatro arquivos dizem `0.1.0` e a tag `v0.1.0` é enviada
@@ -47,7 +47,7 @@ No modo all, o release SHALL conter DMG, app.tar.gz e sig universais, NSIS com s
 - Test: análise da condição real incluindo cancelamento, sem alegar simulação do scheduler
 
 ### Requirement: Assinatura dos pacotes
-Os pacotes de atualização SHALL ser assinados com a chave privada do updater do dono, lida só dos secrets do repositório; a chave MUST NOT aparecer em log, artefato ou arquivo do repositório. O build do Mac SHALL usar assinatura ad hoc quando não houver secrets de identidade Apple, e SHALL assinar com a identidade e notarizar quando os secrets de identidade e de notarização existirem. O instalador Windows selecionado SHALL ter Authenticode válido; macos MUST NOT exigir credenciais Windows.
+Os pacotes de atualização SHALL ser assinados com a chave privada do updater do dono, lida só dos secrets do repositório; a chave MUST NOT aparecer em log, artefato ou arquivo do repositório. O build do Mac SHALL usar assinatura ad hoc quando não houver secrets de identidade Apple, e SHALL assinar com a identidade e notarizar quando os secrets de identidade e de notarização existirem. O instalador Windows selecionado SHALL ter Authenticode válido com o certificado de assinatura do dono, que pode ser emitido por uma autoridade ou autoassinado; macos MUST NOT exigir credenciais Windows. Com certificado autoassinado, o runner efêmero do release SHALL confiar nesse certificado só dentro da própria máquina descartável antes de assinar e verificar, e um certificado emitido por autoridade MUST NOT ser adicionado às raízes confiáveis.
 
 #### Scenario: Sem secrets Apple
 - **WHEN** macos está selecionado e o repositório só tem os secrets do updater
@@ -58,6 +58,16 @@ Os pacotes de atualização SHALL ser assinados com a chave privada do updater d
 - **WHEN** os secrets de identidade e de notarização da Apple existem
 - **THEN** o app, os auxiliares e o `.dmg` saem assinados por essa identidade e o `.dmg` é notarizado e grampeado
 - Test: unit — teste do script de build do Mac decide entre ad hoc e identidade pelas variáveis presentes (sem executar `codesign`)
+
+#### Scenario: Certificado Windows autoassinado do dono
+- **WHEN** all está selecionado e `WINDOWS_CERTIFICATE` contém um certificado autoassinado do dono
+- **THEN** o runner efêmero registra esse certificado como confiável só nele, o instalador e os binários saem assinados com Authenticode `Valid` no runner e o release publica a entrada Windows no `latest.json`
+- Test: unit — `src/test/windows-release-certificate.test.mjs` fixa a confiança condicionada a certificado autoemitido no runner efêmero; integration — release real com Windows
+
+#### Scenario: Certificado Windows emitido por autoridade
+- **WHEN** `WINDOWS_CERTIFICATE` contém um certificado cujo emissor é diferente do titular
+- **THEN** nenhuma raiz ou editor confiável é adicionado ao runner e a verificação depende da cadeia pública
+- Test: unit — mesmo teste, condição de autoemissão
 
 ### Requirement: Seleção explícita das plataformas publicadas
 A distribuição SHALL aceitar all ou macos na variável não secreta CLOVY_RELEASE_PLATFORMS; ausente ou vazia SHALL selecionar all. A seleção MUST ser validada antes dos builds e usada de forma consistente até o manifesto. Valor diferente MUST falhar sem build/publicação. O modo all MUST continuar exigindo ambas as plataformas; macos MUST pular o job Windows inteiro.
