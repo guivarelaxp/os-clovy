@@ -654,19 +654,25 @@ impl ActivityStore {
         }
         // Raw-key form: SQLCipher uses the 32 bytes directly, skipping KDF.
         let key_pragma = Zeroizing::new(format!("\"x'{key_hex}'\""));
-        let options = SqliteConnectOptions::new()
+        let runtime_options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
             .pragma("key", key_pragma.as_str().to_owned())
-            .auto_vacuum(SqliteAutoVacuum::Incremental)
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
             .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new()
             .max_connections(MAX_CONNECTIONS)
-            .connect_with(options)
+            .connect_with(
+                runtime_options
+                    .clone()
+                    .auto_vacuum(SqliteAutoVacuum::Incremental),
+            )
             .await
             .map_err(classify)?;
+        // Assigning auto_vacuum needs a write lock even on an incremental database.
+        // Only the bootstrap connection should set it.
+        pool.set_connect_options(runtime_options);
         if let Err(error) = migrate(&pool).await {
             crate::db::close_sqlite_pool(&pool).await;
             return Err(error);
@@ -1212,7 +1218,18 @@ fn stored_pause(row: &SqliteRow) -> Option<StoredPause> {
 mod tests {
     use super::*;
     use crate::activity::key::{ActivityKeyStore, MemoryKeyStore};
+    use crate::day_intelligence::db::workstreams_of_day;
+    use crate::day_intelligence::workstreams::WorkstreamDto;
     use chrono::{Duration as ChronoDuration, TimeZone};
+    use sqlx::connection::Connection;
+    use sqlx::pool::PoolConnection;
+    use sqlx::query_as::query_as;
+    use sqlx::query_scalar::query_scalar;
+    use sqlx::transaction::Transaction;
+    use sqlx_sqlite::Sqlite;
+
+    const WORKSTREAM_DAY: &str = "2026-10-01";
+    const READ_DEADLINE: Duration = Duration::from_secs(12);
 
     fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1234,6 +1251,224 @@ mod tests {
             text_source: TextSource::Accessibility,
             text: Some(text.into()),
             input_idle_ms: None,
+        }
+    }
+
+    async fn workstream_fixture() -> (tempfile::TempDir, ActivityStore, PoolConnection<Sqlite>) {
+        let (dir, path) = temp_db();
+        let keys = MemoryKeyStore::default();
+        let store = ActivityStore::open(&path, &keys).await.unwrap();
+        // Migration returns its lease asynchronously. Wait for that connection
+        // so seeding the fixture cannot accidentally open an extra one.
+        let mut writer = tokio::time::timeout(READ_DEADLINE, async {
+            loop {
+                if let Some(connection) = store.pool().try_acquire() {
+                    break connection;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the migration connection must return");
+        query(
+            "INSERT INTO day_workstreams (id, day, title, summary, first_hour, last_hour, created_at, updated_at)
+             VALUES (1, ?, 'Committed title', 'Summary', '2026-10-01T09', '2026-10-01T09', 'x', 'x')",
+        )
+        .bind(WORKSTREAM_DAY)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        query(
+            "INSERT INTO day_workstream_hours (workstream_id, hour, minutes, note)
+             VALUES (1, '2026-10-01T09', 35, 'Committed note')",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        (dir, store, writer)
+    }
+
+    async fn read_workstreams_under_writer(
+        store: &ActivityStore,
+        scenario: &str,
+    ) -> Result<Vec<WorkstreamDto>, StoreError> {
+        let pool = store.pool();
+        let start = std::time::Instant::now();
+        eprintln!(
+            "{scenario}: size={}, idle={}, max={}",
+            pool.size(),
+            pool.num_idle(),
+            pool.options().get_max_connections()
+        );
+        let read = tokio::time::timeout(READ_DEADLINE, workstreams_of_day(store, WORKSTREAM_DAY))
+            .await
+            .expect("read deadline must leave time to surface SQLite's busy error");
+        eprintln!("{scenario}: read returned after {:?}", start.elapsed());
+        read
+    }
+
+    async fn hold_workstream_writer(writer: &mut SqliteConnection) -> Transaction<'_, Sqlite> {
+        let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        query("UPDATE day_workstreams SET title = 'Uncommitted title' WHERE id = 1")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+
+    fn assert_committed_workstream(workstreams: &[WorkstreamDto]) {
+        assert_eq!(workstreams.len(), 1);
+        let workstream = &workstreams[0];
+        assert_eq!(workstream.id, 1);
+        assert_eq!(workstream.title, "Committed title");
+        assert_eq!(workstream.hours.len(), 1);
+        assert_eq!(workstream.hours[0].note, "Committed note");
+        assert_eq!(workstream.seconds, 35 * 60);
+    }
+
+    #[tokio::test]
+    async fn workstreams_open_a_new_reader_while_a_writer_is_active() {
+        let (_dir, store, mut writer) = workstream_fixture().await;
+        let pool = store.pool();
+        let tx = hold_workstream_writer(&mut writer).await;
+
+        assert_eq!(pool.size(), 1);
+        assert_eq!(pool.num_idle(), 0);
+        let read = read_workstreams_under_writer(&store, "new reader").await;
+        tx.rollback().await.unwrap();
+        writer.return_to_pool().await;
+        store.close().await;
+
+        assert_committed_workstream(&read.expect("new reader must see the committed snapshot"));
+    }
+
+    #[tokio::test]
+    async fn workstreams_replace_a_closed_reader_while_a_writer_is_active() {
+        let (_dir, store, mut writer) = workstream_fixture().await;
+        let pool = store.pool();
+        // Lease the other slots so the warmed read must use this reader, and
+        // closing it leaves exactly one slot for a replacement.
+        let mut reader = pool.acquire().await.unwrap();
+        let mut held = Vec::new();
+        for _ in 2..MAX_CONNECTIONS {
+            held.push(pool.acquire().await.unwrap());
+        }
+        let tx = hold_workstream_writer(&mut writer).await;
+        reader.return_to_pool().await;
+        assert_eq!(pool.size(), MAX_CONNECTIONS);
+        assert_eq!(pool.num_idle(), 1);
+        let warm = read_workstreams_under_writer(&store, "warmed reader")
+            .await
+            .expect("warmed reader must see the committed snapshot");
+        assert_committed_workstream(&warm);
+
+        pool.acquire().await.unwrap().close().await.unwrap();
+        assert_eq!(pool.size(), MAX_CONNECTIONS - 1);
+        assert_eq!(pool.num_idle(), 0);
+        let read = read_workstreams_under_writer(&store, "replacement reader").await;
+        tx.rollback().await.unwrap();
+        for mut connection in held {
+            connection.return_to_pool().await;
+        }
+        writer.return_to_pool().await;
+        store.close().await;
+
+        assert_eq!(
+            read.expect("replacement reader must see the committed snapshot"),
+            warm
+        );
+    }
+
+    async fn assert_activity_connection(connection: &mut SqliteConnection) {
+        let cipher: String = query_scalar("PRAGMA cipher_version")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert!(!cipher.trim().is_empty());
+        let journal_mode: String = query_scalar("PRAGMA journal_mode")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(journal_mode, "wal");
+        eprintln!("SQLCipher {cipher}, journal_mode={journal_mode}");
+        for (pragma, expected) in [
+            ("PRAGMA auto_vacuum", 2),
+            ("PRAGMA foreign_keys", 1),
+            ("PRAGMA busy_timeout", 5_000),
+        ] {
+            let value: i64 = query_scalar(pragma)
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+            assert_eq!(value, expected, "{pragma}");
+            eprintln!("{pragma} = {value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fresh_and_reopened_activity_databases_keep_incremental_vacuum_and_history() {
+        let (_dir, path) = temp_db();
+        let keys = MemoryKeyStore::default();
+        let store = ActivityStore::open(&path, &keys).await.unwrap();
+        store
+            .insert_frame(&frame(at(1, 10), "persisted"))
+            .await
+            .unwrap();
+        let mut first = store.pool().acquire().await.unwrap();
+        let mut second = store.pool().acquire().await.unwrap();
+        assert_activity_connection(&mut first).await;
+        assert_activity_connection(&mut second).await;
+        let history_sql =
+            "SELECT version, name, applied_at FROM schema_migrations ORDER BY version";
+        let history: Vec<(i64, String, String)> =
+            query_as(history_sql).fetch_all(&mut *first).await.unwrap();
+        assert_eq!(history.len(), MIGRATIONS.len());
+        first.return_to_pool().await;
+        second.return_to_pool().await;
+        store.close().await;
+
+        let reopened = ActivityStore::open(&path, &keys).await.unwrap();
+        let mut first = reopened.pool().acquire().await.unwrap();
+        let mut second = reopened.pool().acquire().await.unwrap();
+        assert_activity_connection(&mut first).await;
+        assert_activity_connection(&mut second).await;
+        let reopened_history: Vec<(i64, String, String)> =
+            query_as(history_sql).fetch_all(&mut *first).await.unwrap();
+        assert_eq!(reopened_history, history);
+        first.return_to_pool().await;
+        second.return_to_pool().await;
+        let frames = reopened.frames_after(0, 10).await.unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].text.as_deref(), Some("persisted"));
+        reopened.close().await;
+    }
+
+    #[tokio::test]
+    async fn incompatible_activity_migration_history_refuses_to_open() {
+        for (statement, newer) in [
+            (
+                "UPDATE schema_migrations SET name = 'different' WHERE version = 1",
+                false,
+            ),
+            (
+                "INSERT INTO schema_migrations VALUES (9999, 'future', 'x')",
+                true,
+            ),
+        ] {
+            let (_dir, path) = temp_db();
+            let keys = MemoryKeyStore::default();
+            let store = ActivityStore::open(&path, &keys).await.unwrap();
+            query(statement).execute(store.pool()).await.unwrap();
+            store.close().await;
+
+            let error = ActivityStore::open(&path, &keys)
+                .await
+                .err()
+                .expect("incompatible migration history must fail");
+            match (newer, error) {
+                (false, StoreError::SchemaMismatch(_)) | (true, StoreError::NewerSchema(9999)) => {}
+                (_, other) => panic!("unexpected migration error: {other}"),
+            }
         }
     }
 
