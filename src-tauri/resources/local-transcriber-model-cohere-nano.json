@@ -1,0 +1,93 @@
+{
+  "repository": "FluidInference/cohere-transcribe-2.0-nano-coreml",
+  "revision": "79acae34e5ca9a7f6c21615788db8fd67305423e",
+  "license": "Apache-2.0",
+  "total_bytes": 942511868,
+  "files": [
+    {
+      "path": "f16/alignment_tokenizer.json",
+      "bytes": 1639617,
+      "sha256": "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587"
+    },
+    {
+      "path": "f16/cohere_alignment_head.mlmodelc/analytics/coremldata.bin",
+      "bytes": 243,
+      "sha256": "80194757ad5bf93ade57a102ee9c1dd9af4537eb0d7090d47fcd88b0c2100f4f"
+    },
+    {
+      "path": "f16/cohere_alignment_head.mlmodelc/coremldata.bin",
+      "bytes": 738,
+      "sha256": "3477c0b78200a83872070a506e9dd0ab75118866750d23a3dccd5e35e4960abe"
+    },
+    {
+      "path": "f16/cohere_alignment_head.mlmodelc/metadata.json",
+      "bytes": 3485,
+      "sha256": "55194e468d8359eb432a81b07a4cabe459aeaac8b75d777457e10eb862c206b3"
+    },
+    {
+      "path": "f16/cohere_alignment_head.mlmodelc/model.mil",
+      "bytes": 55308,
+      "sha256": "7574ddbac4741b9bcd635998a5f2f1111e0d191db3e5e971de5c6fc900e54561"
+    },
+    {
+      "path": "f16/cohere_alignment_head.mlmodelc/weights/weight.bin",
+      "bytes": 53796416,
+      "sha256": "f7d7d7f7b0554a406c1955d85b8a018df8e9460b08c18aae1d60f19a93540f2e"
+    },
+    {
+      "path": "f16/cohere_decoder_cache_external_v4.mlmodelc/analytics/coremldata.bin",
+      "bytes": 243,
+      "sha256": "a41164899ccfa5303fe62d87796f4bf5df43bb415d72abc46f7b88c8b9d0cb08"
+    },
+    {
+      "path": "f16/cohere_decoder_cache_external_v4.mlmodelc/coremldata.bin",
+      "bytes": 1127,
+      "sha256": "00c43be36ed504cc3a3b32c1e7b16e8ed41c9d8e55fdcf4a16f7def5a191cbba"
+    },
+    {
+      "path": "f16/cohere_decoder_cache_external_v4.mlmodelc/metadata.json",
+      "bytes": 8703,
+      "sha256": "75d4b5b4eaa8b5f590ec34092cb14fbf9b48de09f726930c09ddceb14c357008"
+    },
+    {
+      "path": "f16/cohere_decoder_cache_external_v4.mlmodelc/model.mil",
+      "bytes": 193766,
+      "sha256": "e01bc229146924fb5a8f5aa72f104dfd263ebe360189cc4a99815296ce29d386"
+    },
+    {
+      "path": "f16/cohere_decoder_cache_external_v4.mlmodelc/weights/weight.bin",
+      "bytes": 167981120,
+      "sha256": "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f"
+    },
+    {
+      "path": "f16/cohere_encoder_v3.mlmodelc/analytics/coremldata.bin",
+      "bytes": 243,
+      "sha256": "fc59f7238bcc83c37264b606ebca423a43e0febdc0981c3af9cbfa304416012c"
+    },
+    {
+      "path": "f16/cohere_encoder_v3.mlmodelc/coremldata.bin",
+      "bytes": 758,
+      "sha256": "94d1cebd1d887379d03cb9cbae599ffb08c2d198d13e7c9ce2b051c91838587f"
+    },
+    {
+      "path": "f16/cohere_encoder_v3.mlmodelc/metadata.json",
+      "bytes": 3539,
+      "sha256": "6df011c3f6b833bb6ae49fc9e53ba23132d7cab23f97790d8c3485f57eea945a"
+    },
+    {
+      "path": "f16/cohere_encoder_v3.mlmodelc/model.mil",
+      "bytes": 1155951,
+      "sha256": "9f14e5ebfe4c13275b27b0a7a14cfe401a6eb768221fa51f8b05e22c021f805f"
+    },
+    {
+      "path": "f16/cohere_encoder_v3.mlmodelc/weights/weight.bin",
+      "bytes": 717348480,
+      "sha256": "88d469357911f49f30aa93c8cb59515a050823a28b735433aaf465b432f7ce41"
+    },
+    {
+      "path": "f16/vocab.json",
+      "bytes": 322131,
+      "sha256": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076"
+    }
+  ]
+}

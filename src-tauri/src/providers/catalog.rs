@@ -450,13 +450,21 @@ mod tests {
     #[tokio::test]
     async fn local_transcription_catalog_includes_unavailable_model_only_on_supported_platforms() {
         let catalog = models(ModelMode::Transcription).await.unwrap();
-        let local = catalog.iter().find(|model| model.id == "parakeet-ultra");
+        let local: Vec<_> = catalog
+            .iter()
+            .filter(|model| model.provider == "local")
+            .collect();
         if super::super::local_transcription_supported() {
-            let local = local.expect("local choice remains visible before installation");
-            assert_eq!(local.provider, "local");
-            assert_eq!(serde_json::to_value(local).unwrap()["available"], false);
+            let ids = super::super::transcription::LocalModelId::ALL;
+            assert_eq!(local.len(), ids.len());
+            for (row, id) in local.into_iter().zip(ids) {
+                assert_eq!(row.id, id.as_str());
+                assert_eq!(row.name, id.name());
+                assert_eq!(row.privacy.as_deref(), Some("local"));
+                assert_eq!(row.available, Some(false));
+            }
         } else {
-            assert!(local.is_none());
+            assert!(local.is_empty());
         }
     }
 

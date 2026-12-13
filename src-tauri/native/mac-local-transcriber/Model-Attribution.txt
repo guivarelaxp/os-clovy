@@ -17,3 +17,8 @@ MIT • https://huggingface.co/argmaxinc/whisperkit-coreml/tree/0f63a7800b00dd02
 
 Whisper large-v3 tokenizer by OpenAI and Hugging Face
 Apache-2.0 • https://huggingface.co/openai/whisper-large-v3/tree/06f233fe06e710322aca913c1bc4249a0d71fce1
+
+Cohere Transcribe 2 Nano by Cohere, Core ML conversion by Fluid Inference
+Apache-2.0 • https://www.apache.org/licenses/LICENSE-2.0
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/79acae34e5ca9a7f6c21615788db8fd67305423e

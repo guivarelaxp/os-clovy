@@ -16,14 +16,16 @@ pub enum LocalModelId {
     ParakeetUltra,
     FluidSpeechPro,
     Phonon25,
+    CohereTranscribe2Nano,
 }
 
 impl LocalModelId {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::WhisperTurbo,
         Self::ParakeetUltra,
         Self::FluidSpeechPro,
         Self::Phonon25,
+        Self::CohereTranscribe2Nano,
     ];
 
     pub fn parse(id: &str) -> Option<Self> {
@@ -36,6 +38,7 @@ impl LocalModelId {
             Self::ParakeetUltra => LOCAL_MODEL,
             Self::FluidSpeechPro => "fluid-speech-pro",
             Self::Phonon25 => "phonon-2.5",
+            Self::CohereTranscribe2Nano => "cohere-transcribe-2.0-nano",
         }
     }
 
@@ -45,13 +48,14 @@ impl LocalModelId {
             Self::ParakeetUltra => "Parakeet Ultra",
             Self::FluidSpeechPro => "Fluid Speech Pro",
             Self::Phonon25 => "Phonon-2.5",
+            Self::CohereTranscribe2Nano => "Cohere Transcribe 2 Nano",
         }
     }
 
     pub const fn minimum_macos(self) -> u32 {
         match self {
             Self::FluidSpeechPro | Self::Phonon25 => 15,
-            Self::WhisperTurbo | Self::ParakeetUltra => 14,
+            Self::WhisperTurbo | Self::ParakeetUltra | Self::CohereTranscribe2Nano => 14,
         }
     }
 
@@ -156,7 +160,13 @@ fn resolve_backend(
     let model = &settings.transcription_model;
     match settings.transcription_provider.as_str() {
         super::PROVIDER_LOCAL if supported => {
-            let id = LocalModelId::parse(model).unwrap_or(LocalModelId::ParakeetUltra);
+            // A provider-only selection can still carry the default remote ID.
+            let id = match model.as_str() {
+                "" | DEFAULT_TRANSCRIPTION_MODEL => LocalModelId::ParakeetUltra,
+                _ => {
+                    LocalModelId::parse(model).ok_or_else(super::unavailable_transcription_model)?
+                }
+            };
             local(id).map(TranscriptionBackend::Local)
         }
         super::PROVIDER_OPENROUTER => {
@@ -283,6 +293,56 @@ pub fn warm_dictation_route_if_idle() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_five_local_ids_resolve_without_credentials_or_remote_fallback() {
+        let expected = [
+            ("whisper-large-v3-turbo-local", "Whisper large-v3-turbo", 14),
+            ("parakeet-ultra", "Parakeet Ultra", 14),
+            ("fluid-speech-pro", "Fluid Speech Pro", 15),
+            ("phonon-2.5", "Phonon-2.5", 15),
+            ("cohere-transcribe-2.0-nano", "Cohere Transcribe 2 Nano", 14),
+        ];
+        assert_eq!(
+            LocalModelId::ALL.map(LocalModelId::as_str).as_slice(),
+            expected.map(|(raw, _, _)| raw)
+        );
+        for (raw, name, minimum) in expected {
+            let id = LocalModelId::parse(raw).unwrap();
+            assert_eq!(id.name(), name);
+            assert!(id.compatible(Some(minimum)));
+            assert!(!id.compatible(Some(minimum - 1)));
+            let mut settings = super::super::default_settings_for_tests();
+            settings.transcription_provider = "local".into();
+            settings.transcription_model = raw.into();
+            let no_keys = || panic!("Local read remote credentials");
+            let backend =
+                effective_transcription_backend(&settings, Some(raw.into()), true, no_keys)
+                    .unwrap();
+            assert_eq!(backend.model_id(), raw);
+            assert_eq!(backend.provider(), "local");
+            let error =
+                effective_transcription_backend(&settings, None, true, no_keys).unwrap_err();
+            assert_eq!(error.code, "local_model_not_installed");
+            assert_eq!(error.details.unwrap()["model"], name);
+        }
+    }
+
+    #[test]
+    fn unsupported_local_id_cannot_load_another_model_or_read_keys() {
+        let mut settings = super::super::default_settings_for_tests();
+        settings.transcription_provider = "local".into();
+        settings.transcription_model = "cohere-transcribe-2.0".into();
+        assert_eq!(LocalModelId::parse(&settings.transcription_model), None);
+        let error = resolve_backend(
+            &settings,
+            true,
+            |_| panic!("Unexpected local model substitution"),
+            |_| panic!("Unexpected remote credentials"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "provider_model_unavailable");
+    }
 
     #[test]
     fn platform_requirements_keep_ultra_available_on_macos_14() {

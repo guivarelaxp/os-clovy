@@ -40,14 +40,44 @@ const phonon = {
   status: { state: "absent" },
 } satisfies LocalTranscriptionModelStatus;
 
+const whisper = {
+  ...phonon,
+  modelId: "whisper-large-v3-turbo-local",
+  name: "Whisper large-v3-turbo",
+  minimumMacos: 14,
+  downloadBytes: 1_641_229_178,
+};
+const pro = {
+  ...phonon,
+  modelId: "fluid-speech-pro",
+  name: "Fluid Speech Pro",
+  downloadBytes: 652_304_885,
+};
+const nano = {
+  ...phonon,
+  minimumMacos: 14,
+  modelId: "cohere-transcribe-2.0-nano",
+  name: "Cohere Transcribe 2 Nano",
+  downloadBytes: 942_511_868,
+};
+
+function ready(entry: LocalTranscriptionModelStatus): LocalTranscriptionModelStatus {
+  return {
+    ...entry,
+    installedBytes: entry.downloadBytes,
+    status: { state: "ready", bytes: entry.downloadBytes },
+  };
+}
+
+const localModels = [whisper, ultra, pro, phonon, nano];
+
 function Harness({ supported = true, initial = "parakeet-ultra" } = {}) {
   const [model, setModel] = useState(initial);
-  const provider =
-    model === "parakeet-ultra" || model === "phonon-2.5" || model === "fluid-speech-pro"
-      ? "local"
-      : model.includes("/")
-        ? "openrouter"
-        : "groq";
+  const provider = localModels.some((entry) => entry.modelId === model)
+    ? "local"
+    : model.includes("/")
+      ? "openrouter"
+      : "groq";
   return (
     <LocalTranscriptionSettings
       supported={supported}
@@ -145,7 +175,6 @@ it("shows the active model during installation and updates it after activation",
 
 it("keeps the new pending selection when cancellation of an older download completes", async () => {
   const user = userEvent.setup();
-  const pro = { ...phonon, modelId: "fluid-speech-pro", name: "Fluid Speech Pro" };
   api.state.mockResolvedValue([ultra, phonon, pro]);
   let completeCancellation!: () => void;
   api.cancel.mockReturnValue(
@@ -268,4 +297,76 @@ it("removes an inactive model independently and confirms the active model's swit
   expect(dialog).toHaveTextContent(/Groq/);
   await user.click(within(dialog).getByRole("button", { name: "Remover e usar Groq" }));
   expect(screen.getByRole("combobox", { name: "Provedor" })).toHaveValue("groq");
+});
+
+it("offers only the five local models and manages Nano independently of Ultra", async () => {
+  const user = userEvent.setup();
+  api.state.mockResolvedValue(localModels);
+  api.install.mockImplementation(async () => {
+    emit(ready(nano));
+    return {};
+  });
+  api.remove.mockImplementation(async () => {
+    emit(nano);
+    return { switched_to_groq: false };
+  });
+  render(<Harness />);
+  expect(await screen.findByRole("option", { name: /Nano.*942,5 MB/ })).toBeEnabled();
+  const model = screen.getByRole("combobox", { name: "Modelo" });
+  expect(
+    within(model)
+      .getAllByRole("option")
+      .map((option) => option.getAttribute("value")),
+  ).toEqual(localModels.map((entry) => entry.modelId));
+  await user.click(screen.getByText("Gerenciar modelos locais"));
+  expect(screen.getAllByRole("listitem")).toHaveLength(5);
+  await user.click(screen.getByRole("button", { name: `Instalar ${nano.name}` }));
+  expect(api.install).toHaveBeenCalledWith(nano.modelId, false);
+  expect(model).toHaveValue(ultra.modelId);
+  await user.selectOptions(model, nano.modelId);
+  expect(model).toHaveValue(nano.modelId);
+  await user.selectOptions(model, ultra.modelId);
+  await user.click(screen.getByRole("button", { name: `Remover ${nano.name}` }));
+  expect(api.remove).toHaveBeenCalledWith(nano.modelId, false);
+  expect(model).toHaveValue(ultra.modelId);
+  expect(screen.getByRole("option", { name: /Nano.*942,5 MB/ })).toBeEnabled();
+});
+
+it("keeps Ultra active through cancellation and verification until Nano is saved", async () => {
+  const user = userEvent.setup();
+  api.state.mockResolvedValue(localModels);
+  let finish!: (result: unknown) => void;
+  api.install.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  api.cancel.mockImplementation(async () => {
+    emit(nano);
+    finish({});
+  });
+  render(<Harness />);
+  await screen.findByRole("option", { name: ultra.name });
+  const model = screen.getByRole("combobox", { name: "Modelo" });
+  await user.selectOptions(model, nano.modelId);
+  expect(api.install).toHaveBeenCalledWith(nano.modelId, true);
+  act(() =>
+    emit({
+      ...nano,
+      status: { state: "downloading", received: 900_000_000, total: nano.downloadBytes },
+    }),
+  );
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "900000000");
+  expect(screen.getByRole("progressbar")).toHaveAttribute("max", String(nano.downloadBytes));
+  await user.click(screen.getByRole("button", { name: `Cancelar download de ${nano.name}` }));
+  expect(api.cancel).toHaveBeenCalledWith(nano.modelId);
+  expect(model).toHaveValue(ultra.modelId);
+  await user.selectOptions(model, nano.modelId);
+  act(() => emit(ready(nano)));
+  expect(model).toHaveValue(ultra.modelId);
+  await act(async () =>
+    finish({ settings: { transcriptionProvider: "local", transcriptionModel: nano.modelId } }),
+  );
+  expect(model).toHaveValue(nano.modelId);
 });

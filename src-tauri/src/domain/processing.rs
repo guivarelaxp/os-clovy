@@ -12509,6 +12509,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn note_and_preview_keep_the_selected_local_model_even_on_failure() {
+        use crate::providers::{
+            local_transcriber::{FakeLocalTranscriber, NetworkSentinel, TEST_LOCAL},
+            transcription::{LocalModelId, LocalSelection, TEST_BACKEND},
+            TEST_ORIGIN,
+        };
+        let sentinel = NetworkSentinel::start().await;
+        for id in LocalModelId::ALL {
+            let backend =
+                TranscriptionBackend::Local(LocalSelection::fixture("/fixture/model", id));
+            TEST_ORIGIN
+                .scope(
+                    sentinel.origin.clone(),
+                    TEST_BACKEND.scope(backend, async {
+                        for fail in [false, true] {
+                            let fake = Arc::new(FakeLocalTranscriber {
+                                expected_model: Some(id),
+                                fail,
+                                ..Default::default()
+                            });
+                            TEST_LOCAL
+                                .scope(fake.clone(), async {
+                                    let note = note_route(id.as_str().into()).unwrap();
+                                    assert!(note_pack_transcriber(id.as_str(), Ok(note.clone()))
+                                        .is_none());
+                                    let preview =
+                                        live_preview_route(40 * 60 * 1000).unwrap().unwrap();
+                                    for (route, name) in [(note, "turn"), (preview, "preview")] {
+                                        assert_eq!(route.model, id.as_str());
+                                        assert!(route.pacer.is_none());
+                                        let mut request = test_transcription_request(name);
+                                        request.provider = "local".into();
+                                        request.preview = name == "preview";
+                                        let result = transcribe_on_route(route, request).await;
+                                        if fail {
+                                            let error = result.unwrap_err();
+                                            assert_eq!(error.code, "local_transcriber_failed");
+                                            assert!(error.message.contains(id.name()));
+                                        } else {
+                                            assert_eq!(result.unwrap().provider, "local");
+                                        }
+                                    }
+                                    assert_eq!(fake.calls.lock().unwrap().len(), 2);
+                                })
+                                .await;
+                        }
+                    }),
+                )
+                .await;
+        }
+        sentinel.assert_unused();
+    }
+
+    #[tokio::test]
     async fn local_failure_is_not_retried_and_keeps_actionable_note_message() {
         use crate::providers::local_transcriber::{FakeLocalTranscriber, TEST_LOCAL};
         let fake = Arc::new(FakeLocalTranscriber {

@@ -1,6 +1,7 @@
 import ArgmaxCore
 import CoreML
 import FluidAudio
+import class FluidAudio.AudioConverter
 import Foundation
 import WhisperKit
 import enum WhisperKit.Constants
@@ -14,6 +15,7 @@ enum ModelID: String, Decodable {
     case phonon = "phonon-2.5"
     case pro = "fluid-speech-pro"
     case whisper = "whisper-large-v3-turbo-local"
+    case cohereNano = "cohere-transcribe-2.0-nano"
 }
 
 struct Request: Decodable {
@@ -167,9 +169,22 @@ final class OfflineWhisper: WhisperKit {
 enum Engine {
     case tdt(AsrManager)
     case whisper(WhisperKit)
+    case cohere(CoherePipeline, CoherePipeline.LoadedModels)
 
     static func load(_ id: ModelID, from directory: URL) async throws -> Self {
-        if id == .whisper {
+        let models: AsrModels
+        switch id {
+        case .cohereNano:
+            let weights = directory.appendingPathComponent("f16", isDirectory: true)
+            let loaded = try await CoherePipeline.loadModels(
+                encoderDir: weights, decoderDir: weights, vocabDir: weights,
+                model: .transcribe2Nano, decoderVariant: .v4, wordTimestamps: true
+            )
+            guard loaded.alignment != nil else {
+                throw HelperError("Missing local Cohere alignment models.")
+            }
+            return .cohere(CoherePipeline(), loaded)
+        case .whisper:
             let weights = directory.appendingPathComponent("openai_whisper-large-v3-v20240930_turbo")
             let tokenizer = directory.appendingPathComponent("tokenizer")
             let options = WhisperKitConfig(
@@ -181,10 +196,6 @@ enum Engine {
                 download: false
             )
             return .whisper(try await OfflineWhisper(options))
-        }
-
-        let models: AsrModels
-        switch id {
         case .ultra:
             models = try AsrModels.loadLocal(from: directory, version: .ultra)
         case .phonon:
@@ -193,8 +204,6 @@ enum Engine {
         case .pro:
             guard #available(macOS 15.0, *) else { throw HelperError("Fluid Speech Pro requires macOS 15.") }
             models = try loadFluidSpeechPro(at: directory)
-        case .whisper:
-            throw HelperError("Expected a TDT model.")
         }
         let manager = AsrManager()
         try await manager.loadModels(models)
@@ -203,6 +212,32 @@ enum Engine {
 
     func transcribe(path: String, language hint: String?) async throws -> [String: Any] {
         switch self {
+        case .cohere(let pipeline, let models):
+            let code = hint?.lowercased().prefix { $0 != "-" && $0 != "_" }
+            let language = code.flatMap { CohereAsrConfig.Language(rawValue: String($0)) }
+            let rate = Double(CohereAsrConfig.sampleRate)
+            let audio = try AudioConverter(sampleRate: rate).resampleAudioFile(path: path)
+            // Pass nil explicitly for detection. Omitting language would force English.
+            // transcribeLong also handles one window and offsets timings on longer inputs.
+            let result = try await pipeline.transcribeLong(
+                audio: audio, models: models, language: language,
+                transcriptMode: .verbatim, skipSilentWindows: true
+            )
+            guard result.cappedWindows == 0 else {
+                throw HelperError("Cohere reached its token limit before the end of the audio.")
+            }
+            let duration = Int((Double(audio.count) * 1000 / rate).rounded())
+            func milliseconds(_ seconds: Double) throws -> Int {
+                guard seconds.isFinite else { throw HelperError("Invalid Cohere timing.") }
+                return Int(min(Double(duration), max(0, seconds * 1000)).rounded())
+            }
+            // FluidAudio exposes aligned words with the same leading ▁ as TDT tokens.
+            let tokens: [[String: Any]] = try (result.tokenTimings ?? []).map {
+                let start = try milliseconds(Double($0.startTime))
+                let end = try milliseconds(Double($0.endTime))
+                return ["t": $0.token, "start_ms": start, "end_ms": max(start, end)]
+            }
+            return ["text": result.text, "tokens": tokens, "duration_ms": duration, "language": language?.rawValue as Any? ?? NSNull()]
         case .tdt(let manager):
             var state = try TdtDecoderState()
             let language = hint.flatMap(Language.init(rawValue:))

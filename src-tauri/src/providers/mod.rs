@@ -625,7 +625,9 @@ fn set_profile_model_overrides_impl(
     update_settings_result(state, |settings| {
         let overrides = ProfileModelOverrides::from(overrides);
         if overrides.transcription_provider.is_some() || overrides.transcription_model.is_some() {
-            if let Some(id) = local_model_for_override(settings, &overrides) {
+            if let Some(model) = local_model_for_override(settings, &overrides) {
+                let id = transcription::LocalModelId::parse(model)
+                    .ok_or_else(unavailable_transcription_model)?;
                 transcription::require_local_ready_for(id)?;
             }
         }
@@ -712,6 +714,13 @@ pub fn local_transcription_supported() -> bool {
     transcription::LocalModelId::ParakeetUltra.compatible(transcription::macos_major())
 }
 
+fn unavailable_transcription_model() -> AppError {
+    AppError::new(
+        "provider_model_unavailable",
+        "This model is not available. Choose another model.",
+    )
+}
+
 fn save_transcription_selection(
     state: &ProviderSettingsState,
     model_id: &str,
@@ -725,10 +734,7 @@ fn save_transcription_selection(
     } else if KNOWN_TRANSCRIPTION_MODELS.contains(&model_id) {
         PROVIDER_GROQ
     } else {
-        return Err(AppError::new(
-            "provider_model_unavailable",
-            "This model is not available. Choose another model.",
-        ));
+        return Err(unavailable_transcription_model());
     };
     update_settings_result(state, |settings| {
         if let Some(local) = local {
@@ -866,7 +872,7 @@ fn remove_local_transcription_selection(
     let mut cleared_override = false;
     for overrides in candidate.profile_overrides.values_mut() {
         if (overrides.transcription_provider.is_some() || overrides.transcription_model.is_some())
-            && local_model_for_override(&settings, overrides) == Some(model)
+            && local_model_for_override(&settings, overrides) == Some(model.as_str())
         {
             overrides.transcription_provider = Some(PROVIDER_GROQ.into());
             overrides.transcription_model = Some(DEFAULT_TRANSCRIPTION_MODEL.into());
@@ -885,10 +891,10 @@ fn remove_local_transcription_selection(
     Ok(switched)
 }
 
-fn local_model_for_override(
-    settings: &ProviderModelSettings,
-    overrides: &ProfileModelOverrides,
-) -> Option<transcription::LocalModelId> {
+fn local_model_for_override<'a>(
+    settings: &'a ProviderModelSettings,
+    overrides: &'a ProfileModelOverrides,
+) -> Option<&'a str> {
     let provider = overrides
         .transcription_provider
         .as_deref()
@@ -896,13 +902,11 @@ fn local_model_for_override(
     if provider != PROVIDER_LOCAL {
         return None;
     }
-    let model = overrides
-        .transcription_model
-        .as_deref()
-        .unwrap_or(&settings.transcription_model);
     Some(
-        transcription::LocalModelId::parse(model)
-            .unwrap_or(transcription::LocalModelId::ParakeetUltra),
+        overrides
+            .transcription_model
+            .as_deref()
+            .unwrap_or_else(|| normalize_saved_local_model(&settings.transcription_model)),
     )
 }
 
@@ -1366,11 +1370,23 @@ fn settings_from_json(
     ))
 }
 
+fn normalize_saved_local_model(model: &str) -> &str {
+    let model = model.trim();
+    match transcription::LocalModelId::parse(model) {
+        Some(id) => id.as_str(),
+        // Cohere has no legacy IDs. Keep an unavailable ID for the resolver
+        // to reject instead of silently substituting Ultra.
+        None if model.starts_with("cohere-") => model,
+        None => transcription::LOCAL_MODEL,
+    }
+}
+
 fn normalize_transcription(provider: &str, model: String) -> (String, String) {
     if provider == PROVIDER_LOCAL && local_transcription_supported() {
-        let local = transcription::LocalModelId::parse(model.trim())
-            .unwrap_or(transcription::LocalModelId::ParakeetUltra);
-        (PROVIDER_LOCAL.into(), local.as_str().into())
+        (
+            PROVIDER_LOCAL.into(),
+            normalize_saved_local_model(&model).into(),
+        )
     } else if provider == PROVIDER_OPENROUTER {
         (
             PROVIDER_OPENROUTER.into(),
@@ -2549,6 +2565,122 @@ mod tests {
             effective_settings_for_profile(&settings, "work").transcription_model,
             "fluid-speech-pro"
         );
+    }
+
+    #[test]
+    fn unsupported_cohere_preference_cannot_activate_ultra_on_reload() {
+        if !local_transcription_supported() {
+            return;
+        }
+        let mut settings = default_settings_for_tests();
+        settings.transcription_provider = PROVIDER_LOCAL.into();
+        settings.transcription_model = "cohere-transcribe-2.0".into();
+        settings.profile_overrides.insert(
+            "work".into(),
+            ProfileModelOverrides {
+                transcription_provider: Some(PROVIDER_LOCAL.into()),
+                transcription_model: Some(settings.transcription_model.clone()),
+            },
+        );
+        let (reloaded, _, _) = settings_from_json(
+            &serde_json::to_string(&settings).unwrap(),
+            &crate::llm::secrets::MemorySecretStore::default(),
+        )
+        .unwrap();
+        for profile in ["default", "work"] {
+            let effective = effective_settings_for_profile(&reloaded, profile);
+            let error = transcription::effective_transcription_backend(
+                &effective,
+                Some("/fixture/ultra".into()),
+                true,
+                || panic!("Unexpected remote credentials"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "provider_model_unavailable");
+        }
+    }
+
+    #[test]
+    fn cohere_install_preserves_the_active_selection_until_saved_and_reloads_by_platform() {
+        use transcription::LocalModelId::{CohereTranscribe2Nano, ParakeetUltra};
+        let _guard = GLOBAL_SETTINGS_TEST_LOCK.blocking_lock();
+        let _restore = RestoreGlobals;
+        let state = test_state();
+        for (active, next) in [
+            (ParakeetUltra, CohereTranscribe2Nano),
+            (CohereTranscribe2Nano, ParakeetUltra),
+        ] {
+            save_transcription_selection(&state, active.as_str(), |_| Ok(())).unwrap();
+            let previous = fs::read(&state.path).unwrap();
+            let rejected = save_transcription_selection(&state, "cohere-transcribe-2.0", |_| {
+                panic!("Unsupported model reached the installer")
+            })
+            .unwrap_err();
+            assert_eq!(rejected.code, "provider_model_unavailable");
+            let rejected = set_profile_model_overrides_impl(
+                &state,
+                "work",
+                ProfileModelOverridesDto {
+                    transcription_provider: Some(PROVIDER_LOCAL.into()),
+                    transcription_model: Some("cohere-transcribe-2.0".into()),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(rejected.code, "provider_model_unavailable");
+            assert_eq!(fs::read(&state.path).unwrap(), previous);
+            let begin = || {
+                state
+                    .transcription_intent
+                    .lock()
+                    .unwrap()
+                    .replace(Some(next))
+            };
+            assert!(
+                complete_transcription_install(&state, next, begin(), false, |_| panic!(
+                    "unverified install"
+                ))
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(fs::read(&state.path).unwrap(), previous);
+            assert_eq!(
+                settings_snapshot(&state).unwrap().transcription_model,
+                active.as_str()
+            );
+            let saved = complete_transcription_install(&state, next, begin(), true, |id| {
+                assert_eq!(id, next);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(saved.transcription_model, next.as_str());
+            assert!(!remove_local_transcription_selection(&state, active).unwrap());
+            let persisted = fs::read_to_string(&state.path).unwrap();
+            let mut settings: ProviderModelSettings = serde_json::from_str(&persisted).unwrap();
+            assert_eq!(settings.transcription_model, next.as_str());
+            settings.profile_overrides.insert(
+                "work".into(),
+                ProfileModelOverrides {
+                    transcription_provider: Some(PROVIDER_LOCAL.into()),
+                    transcription_model: Some(active.as_str().into()),
+                },
+            );
+            let (reloaded, _, _) = settings_from_json(
+                &serde_json::to_string(&settings).unwrap(),
+                &crate::llm::secrets::MemorySecretStore::default(),
+            )
+            .unwrap();
+            let profile = effective_settings_for_profile(&reloaded, "work");
+            if local_transcription_supported() {
+                assert_eq!(reloaded.transcription_model, next.as_str());
+                assert_eq!(profile.transcription_model, active.as_str());
+                assert_eq!(profile.transcription_provider, PROVIDER_LOCAL);
+            } else {
+                assert_eq!(reloaded.transcription_provider, PROVIDER_GROQ);
+                assert_eq!(reloaded.transcription_model, DEFAULT_TRANSCRIPTION_MODEL);
+                assert_eq!(profile.transcription_provider, PROVIDER_GROQ);
+            }
+        }
     }
 
     #[test]

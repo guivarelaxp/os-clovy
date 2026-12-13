@@ -6,7 +6,7 @@ Permite que o usuário instale um modelo de fala no próprio Mac e o escolha com
 ## Requirements
 
 ### Requirement: Disponibilidade do motor local por plataforma
-O motor Local SHALL oferecer exatamente Whisper large-v3-turbo, Parakeet Ultra, Fluid Speech Pro e Phonon-2.5 em Macs Apple Silicon compatíveis. Cada modelo MUST informar sua exigência de macOS e ficar indisponível quando incompatível. Groq e OpenRouter SHALL continuar disponíveis nas plataformas suportadas pelo app; preferências locais legadas em plataforma incompatível preservam a migração existente para Groq.
+O motor Local SHALL oferecer exatamente Whisper large-v3-turbo, Parakeet Ultra, Fluid Speech Pro, Phonon-2.5 e Cohere Transcribe 2 Nano em Macs Apple Silicon compatíveis. Cada modelo MUST informar sua exigência de macOS e ficar indisponível quando incompatível. Groq e OpenRouter SHALL continuar disponíveis nas plataformas suportadas pelo app; preferências locais legadas em plataforma incompatível preservam a migração existente para Groq.
 
 #### Scenario: Mac com Apple Silicon
 - **WHEN** o usuário abre Configurações > Modelos num Mac com Apple Silicon e macOS 14+
@@ -26,6 +26,12 @@ Test: unit (Rust) — sanitização por plataforma; unit (frontend) — linha de
 - **WHEN** o usuário está num Mac compatível com Ultra mas incompatível com outro modelo do catálogo
 - **THEN** Ultra continua utilizável e o outro modelo informa o requisito sem iniciar download
 - Test: unit — elegibilidade por modelo e sistema.
+
+#### Scenario: Instalação opcional do Cohere Transcribe 2 Nano
+- **WHEN** o usuário abre Modelos em macOS 14 ou posterior com Apple Silicon
+- **THEN** a única opção Cohere é o Transcribe 2 Nano, com tamanho de 942.511.868 bytes, estado e ação de gerenciamento
+- **AND** instalar, interromper, retomar ou remover o Nano preserva os arquivos dos outros modelos. O modelo em uso continua selecionado até a confirmação de uma escolha válida
+- Test: integração de catálogo, configuração e instalação em pastas isoladas, além da interação pelo seletor.
 
 ### Requirement: Instalação do modelo com progresso
 Configurações SHALL instalar individualmente o modelo local escolhido, por revisão fixa, com progresso em bytes, cancelamento e retomada de arquivos íntegros. Cada arquivo MUST ter SHA-256 verificado antes de ficar pronto. Selecionar um modelo ausente inicia seu download e só o ativa depois da instalação e da gravação bem-sucedidas. Falha ou cancelamento MUST preservar a seleção efetiva anterior e explicar como tentar novamente.
@@ -139,9 +145,15 @@ Com o motor Local escolhido, ditado, notas e prévia ao vivo SHALL usar o modelo
 Test: integration (Rust) — transcritor local falso nos caminhos de ditado, nota, turnos individuais e prévia, com servidor sentinela de rede recebendo zero requisições; regressão com três turnos e tempos imprecisos confere atribuição individual e preserva o intervalo de 500 ms dos pacotes Groq; unit — pacer não é consultado com motor Local.
 
 #### Scenario: Quatro motores com português
-- **WHEN** cada um dos quatro modelos é instalado e selecionado numa plataforma compatível
+- **WHEN** cada um dos quatro modelos originais é instalado e selecionado numa plataforma compatível
 - **THEN** uma fixture de fala em português produz texto por aquele modelo, sem chamada de transcrição remota
 - Test: native — quatro inferências com áudio sintético público em diretório isolado, sem microfone do dono.
+
+#### Scenario: Ditado e gravação longa com o Cohere Transcribe 2 Nano
+- **WHEN** o usuário escolhe o Nano, dita em português ou envia áudio maior que uma janela do modelo
+- **THEN** o motor local utiliza o Nano, preserva a fala do início e do fim e devolve tempos válidos dentro da duração do áudio
+- **AND** sem idioma explícito, o Nano detecta o idioma, sem forçar inglês ou enviar o áudio a um serviço externo
+- Test: integração do auxiliar nativo com fala sintética em português curta e longa, repetida offline com o Nano em diretório isolado no Mac mini.
 
 ### Requirement: Falha do motor local é erro claro
 Falha ao iniciar o helper, carregar o modelo escolhido ou transcrever SHALL produzir erro local claro e traduzido com identificação do modelo e recuperação por reinstalação ou troca explícita. A gravação de nota permanece disponível para tentar novamente. O sistema MUST NOT enviar o áudio para outro modelo ou provedor nem colar resultado falso.
