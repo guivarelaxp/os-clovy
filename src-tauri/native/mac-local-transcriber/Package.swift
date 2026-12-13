@@ -2,9 +2,9 @@
 import PackageDescription
 
 #if compiler(>=6.2)
-let fluidAudio: Package.Dependency = .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.3", traits: [])
+let fluidAudio: Package.Dependency = .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.7", traits: [])
 #else
-let fluidAudio: Package.Dependency = .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.3")
+let fluidAudio: Package.Dependency = .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.7")
 #endif
 
 let package = Package(

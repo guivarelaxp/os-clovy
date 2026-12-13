@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -174,4 +175,76 @@ it("uses installed Xcode for both the build and Swift output lookup", () => {
   for (const env of build.swiftEnvironments) {
     expect(env).toMatchObject({ DEVELOPER_DIR: "/Applications/Xcode.app/Contents/Developer" });
   }
+});
+
+it("pins the offline Cohere runtime and fingerprints the actual helper, lockfile and notices", () => {
+  const source = path.resolve("src-tauri/native/mac-local-transcriber");
+  const read = (name) => fs.readFileSync(path.join(source, name), "utf8");
+  const pin = JSON.parse(read("pin.json"));
+  expect(pin.fluidAudioVersion).toBe("0.18.7");
+  expect(pin.fluidAudioRevision).toBe("a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb");
+  const resolved = JSON.parse(read("Package.resolved"));
+  // This standalone package has one root manifest and no extra root dependencies.
+  expect(resolved.originHash).toBe(
+    createHash("sha256").update(read("Package.swift")).digest("hex"),
+  );
+  for (const runtime of ["fluidAudio", "whisperKit"]) {
+    const version = pin[`${runtime}Version`];
+    const revision = pin[`${runtime}Revision`];
+    expect(resolved.pins.map(({ state }) => state)).toContainEqual({ version, revision });
+    expect(read("Package.swift")).toContain(`exact: "${version}"`);
+  }
+  const hash = createHash("sha256");
+  for (const file of [
+    "Package.swift",
+    "Package.resolved",
+    "Sources/main.swift",
+    "FluidAudio-LICENSE",
+    "WhisperKit-LICENSE",
+    "Model-Attribution.txt",
+  ]) {
+    hash.update(file).update("\0").update(read(file)).update("\0");
+  }
+  expect(hash.digest("hex")).toBe(pin.sourceSha256);
+});
+
+it("pins only Nano for Cohere across the manifest, helper and notices", () => {
+  const id = "cohere-transcribe-2.0-nano";
+  const source = "src-tauri/native/mac-local-transcriber";
+  const manifest = JSON.parse(
+    fs.readFileSync("src-tauri/resources/local-transcriber-model-cohere-nano.json", "utf8"),
+  );
+  expect(manifest.repository).toBe(`FluidInference/${id}-coreml`);
+  expect(manifest.license).toBe("Apache-2.0");
+  const attribution = fs.readFileSync(`${source}/Model-Attribution.txt`, "utf8");
+  expect(attribution).toContain(
+    `https://huggingface.co/${manifest.repository}/tree/${manifest.revision}`,
+  );
+  const swift = fs.readFileSync(`${source}/Sources/main.swift`, "utf8");
+  expect(swift).toContain("model: .transcribe2Nano");
+  expect(swift).toContain(`"${id}"`);
+  expect(swift).not.toMatch(/\.transcribe2\b/);
+  expect(attribution).not.toMatch(/cohere-transcribe-2\.0(?!-nano)/);
+  expect(fs.existsSync("src-tauri/resources/local-transcriber-model-cohere.json")).toBe(false);
+});
+
+it.each([
+  ["scripts/pin-local-transcriber-model.mjs", [], "Unknown model"],
+  ["scripts/local-transcriber-self-test.mjs", ["unused-profile"], "Unknown local model"],
+])("rejects the unsupported Cohere ID in %s before any download or inference", (file, args, message) => {
+  const id = "cohere-transcribe-2.0";
+  const result = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      "globalThis.fetch = undefined; import(process.argv[1])",
+      pathToFileURL(file).href,
+      ...args,
+      id,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(message);
+  expect(result.stderr).toContain(id);
 });

@@ -12,8 +12,9 @@ preview).
 
 Saved-note transcription and live preview use the selected transcription engine.
 Groq calls use the user's key; missing keys fail before network access.
-Local (Parakeet Ultra) needs an installed model and never reads a Groq key. Notes and transcript cleanup use the selected Notes
-engine: OpenRouter with the user's key, CLI, or endpoint. No inference server
+Local needs an installed model and never reads a provider key. Notes and
+transcript cleanup use the selected Notes engine (OpenRouter with the user's
+key, CLI, or endpoint). No inference server
 or provider fallback participates. Prompts remain local under
 `src-tauri/src/prompts/`, and CLI/endpoint calls retain `llm::generate`.
 See [llm-providers.md](llm-providers.md) for pacing, retries and saved jobs.
@@ -425,6 +426,7 @@ The management list can install without changing the active model.
 | Parakeet Ultra | `parakeet-ultra` | 14 | 632,162,964 |
 | Fluid Speech Pro | `fluid-speech-pro` | 15 | 652,304,885 |
 | Phonon-2.5 | `phonon-2.5` | 15 | 289,793,778 |
+| Cohere Transcribe 2 Nano | `cohere-transcribe-2.0-nano` | 14 | 942,511,868 |
 
 Each model has a fixed directory under `app_paths::app_data_dir()/models/`.
 The existing `parakeet-ultra-coreml` directory and verified receipt are reused.
@@ -443,21 +445,43 @@ saves the new choice before deleting the active model's files. If saving fails,
 the previous choice and files remain. The app-specific model directories have
 no shared download or tokenizer caches. Core ML owns its system-managed caches.
 
+Fluid Inference publishes the Apache-2.0 Core ML conversion of
+[Cohere Transcribe 2 Nano](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/79acae34e5ca9a7f6c21615788db8fd67305423e).
+The installer stores 17 files in `cohere-transcribe-2.0-nano-coreml/f16/`.
+These include the compiled v3 encoder, v4 cache-external decoder, alignment
+head, `alignment_tokenizer.json` and `vocab.json`. File lengths, resume offsets
+and totals use 64-bit counters. To reproduce the manifest, run
+`node scripts/pin-local-transcriber-model.mjs cohere-transcribe-2.0-nano`.
+The script reads LFS SHA-256 values from the pinned tree and verifies the
+Git object IDs of small blobs before hashing them.
+
 ### Offline helper
 
 `Clovy Local Transcriber.app` is an arm64 SwiftPM helper with minimum macOS 14.
 Build it with `pnpm local-transcriber:prepare`. The build checks the pinned
 package sources and resolution and embeds the licenses and
-`Model-Attribution.txt`. FluidAudio v0.18.3
-(`c8b41f98eae668794dd0083bbe028fe7e6585051`, Apache-2.0) loads Ultra and Phonon-2.5
+`Model-Attribution.txt`. FluidAudio v0.18.7
+(`a4a2679591e9c9c2fa73c417f60c5cdc1930bdfb`, Apache-2.0) loads Ultra and Phonon-2.5
 with `loadLocal`. Phonon-2.5 uses the GPU encoder. The Fluid Speech Pro adapter
 checks its Core ML tensor shapes and passes its four model components and
 vocabulary to the FluidAudio v3 decoder. WhisperKit v1.1.1
 (`1bbc57cb7fe6410248a685b1c5a3c6d56adc2ed4`, MIT) loads the pinned Turbo files and
 tokenizer from managed directories. The helper supplies an offline tokenizer
 loader that fails locally when its files are missing or invalid.
-[FluidAudio v0.18.3](https://github.com/FluidInference/FluidAudio/releases/tag/v0.18.3),
+[FluidAudio v0.18.7](https://github.com/FluidInference/FluidAudio/releases/tag/v0.18.7),
 [WhisperKit v1.1.1](https://github.com/argmaxinc/argmax-oss-swift/releases/tag/v1.1.1)
+
+For Nano, `CoherePipeline.loadModels` loads the encoder, decoder and vocabulary
+from the same `f16` directory, with an explicit `.transcribe2Nano`
+checkpoint and required word alignment. FluidAudio converts the audio to
+mono 16 kHz samples. `transcribeLong` uses verbatim mode, stitches 35-second
+windows for Portuguese and skips silent windows. Supported language hints
+use their base code, including `pt` for `pt-BR`. A missing or unsupported
+hint passes Swift `nil` for automatic detection. The response then reports
+`language: null` because the pipeline returns no detected language code.
+Text comes directly from the decoder. Word timings use the audio clock,
+bounded to the decoded sample duration in milliseconds. A window that
+exhausts its token budget fails the request locally to avoid partial text.
 
 The JSON-lines protocol correlates `request_id` and `model_id` in both directions.
 
@@ -471,8 +495,14 @@ The helper keeps the active model loaded between takes. Rust serializes calls,
 bounds responses and retires a superseded helper after any in-flight call
 finishes. Each transcription creates fresh decoder state. Local requires no
 remote credentials and reports a local error if loading or inference fails.
-The self-test takes the path to a run-owned debug data directory and uses the
-repository's synthetic Portuguese WAV.
+
+On a compatible Mac, run
+`pnpm local-transcriber:self-test <run-owned debug data directory> cohere-transcribe-2.0-nano`
+after installing Nano. Only Nano needs to be installed for this command.
+It checks the synthetic Portuguese WAV with explicit and automatic language,
+then a temporary longer WAV with speech repeated at 66 seconds. It verifies
+both occurrences, their timing, model reuse and unload. Omit the model ID to
+test all installed local models in that directory.
 
 ### OpenRouter transcription
 

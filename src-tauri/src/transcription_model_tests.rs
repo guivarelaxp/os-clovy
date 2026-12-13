@@ -257,7 +257,7 @@ async fn disk_refresh_does_not_accept_weights_in_a_linked_component() {
 }
 
 #[tokio::test]
-async fn four_model_directories_install_independently_and_keep_other_files_on_removal() {
+async fn five_model_directories_install_independently_and_keep_other_files_on_removal() {
     let temp = tempfile::tempdir().unwrap();
     let server = server(false, false).await;
     let models: Vec<_> = LocalModelId::ALL
@@ -274,7 +274,8 @@ async fn four_model_directories_install_independently_and_keep_other_files_on_re
     for model in &models {
         model.install(&server.url, |_| {}).await.unwrap();
     }
-    assert_eq!(server.seen.lock().unwrap().len(), 8);
+    assert_eq!(models.len(), 5);
+    assert_eq!(server.seen.lock().unwrap().len(), 10);
     let active = models[0].acquire().unwrap();
     let error = models[0]
         .begin_removal()
@@ -287,8 +288,9 @@ async fn four_model_directories_install_independently_and_keep_other_files_on_re
     assert_eq!(std::fs::read(&unrelated).unwrap(), b"owner");
     assert_eq!(models[1].state(), ModelState::Absent);
     assert_eq!(models[0].state(), ModelState::Ready { bytes: 17 });
-    assert_eq!(models[2].state(), ModelState::Ready { bytes: 17 });
-    assert_eq!(models[3].state(), ModelState::Ready { bytes: 17 });
+    for model in &models[2..] {
+        assert_eq!(model.state(), ModelState::Ready { bytes: 17 });
+    }
     drop(active);
     models[0].remove().await.unwrap();
     assert!(!models[0].dir.exists());
@@ -602,4 +604,98 @@ async fn cancellation_interrupts_stalled_response_headers_and_body() {
         result.expect("network cancellation timed out").unwrap();
         assert_eq!(model.state(), ModelState::Absent);
     }
+}
+
+#[test]
+fn nano_pin_uses_exact_f16_files_and_reports_download_progress() {
+    let raw = "cohere-transcribe-2.0-nano";
+    let revision = "79acae34e5ca9a7f6c21615788db8fd67305423e";
+    let total = 942_511_868;
+    let id = LocalModelId::parse(raw).unwrap();
+    let (directory, manifest) = pinned_model(id);
+    assert_eq!(directory, format!("{raw}-coreml"));
+    assert_eq!(manifest.repository, format!("FluidInference/{directory}"));
+    assert_eq!(manifest.revision, revision);
+    assert_eq!(manifest.total_bytes, total);
+    let mut paths = vec![
+        "f16/vocab.json".to_string(),
+        "f16/alignment_tokenizer.json".to_string(),
+    ];
+    for component in [
+        "cohere_encoder_v3",
+        "cohere_decoder_cache_external_v4",
+        "cohere_alignment_head",
+    ] {
+        for file in [
+            "analytics/coremldata.bin",
+            "coremldata.bin",
+            "metadata.json",
+            "model.mil",
+            "weights/weight.bin",
+        ] {
+            paths.push(format!("f16/{component}.mlmodelc/{file}"));
+        }
+    }
+    assert_eq!(manifest.files.len(), paths.len());
+    assert!(manifest
+        .files
+        .iter()
+        .all(|file| file.source.is_none() && paths.contains(&file.path)));
+    let root = tempfile::tempdir().unwrap();
+    let model = TranscriptionModel::new(root.path().join(directory), manifest);
+    let status = model.status(
+        id,
+        ModelState::Downloading {
+            received: total - 1,
+            total,
+        },
+    );
+    let json = serde_json::to_value(status).unwrap();
+    assert_eq!(json["modelId"], raw);
+    assert_eq!(json["downloadBytes"], total);
+    assert_eq!(json["installedBytes"], total - 1);
+    assert_eq!(json["status"]["received"], total - 1);
+}
+
+#[tokio::test]
+async fn nano_resume_checksum_and_removal_keep_ultra_ready() {
+    let root = tempfile::tempdir().unwrap();
+    let (ultra_dir, _) = pinned_model(LocalModelId::ParakeetUltra);
+    let ultra = Arc::new(TranscriptionModel::new(
+        root.path().join(ultra_dir),
+        manifest(),
+    ));
+    let (directory, pin) = pinned_model(LocalModelId::CohereTranscribe2Nano);
+    let mut fixture = manifest();
+    fixture.repository = pin.repository;
+    fixture.revision = pin.revision;
+    fixture.files[0].path = "f16/cohere_encoder_v3.mlmodelc/model.mil".into();
+    fixture.files[1].path = "f16/vocab.json".into();
+    let nano = Arc::new(TranscriptionModel::new(
+        root.path().join(directory),
+        fixture,
+    ));
+    let good = server(false, false).await;
+    ultra.install(&good.url, |_| {}).await.unwrap();
+    let _lease = ultra.acquire().unwrap();
+    let bad = server(true, false).await;
+    let part = nano
+        .dir
+        .join("f16/cohere_encoder_v3.mlmodelc/model.mil.part");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, b"enc").unwrap();
+    let error = nano.install(&bad.url, |_| {}).await.unwrap_err();
+    assert!(error.contains("checksum: f16/vocab.json"));
+    assert!(lock(&bad.seen)[0]
+        .to_lowercase()
+        .contains("range: bytes=3-"));
+    assert!(nano.acquire().is_none());
+    assert!(marker_matches(&ultra.dir, &ultra.manifest));
+    assert!(!marker_matches(&ultra.dir, &nano.manifest));
+    nano.install(&good.url, |_| {}).await.unwrap();
+    assert_eq!(lock(&good.seen).len(), 3);
+    assert!(nano.acquire().is_some());
+    nano.remove().await.unwrap();
+    assert!(!nano.dir.exists());
+    assert!(ultra.acquire().is_some());
 }

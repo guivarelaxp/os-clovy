@@ -736,6 +736,10 @@ fn pinned_model(id: LocalModelId) -> (&'static str, Manifest) {
             "phonon-2.5-coreml",
             include_str!("../resources/local-transcriber-model-phonon.json"),
         ),
+        LocalModelId::CohereTranscribe2Nano => (
+            "cohere-transcribe-2.0-nano-coreml",
+            include_str!("../resources/local-transcriber-model-cohere-nano.json"),
+        ),
     };
     let manifest: Manifest = serde_json::from_str(json).expect("pinned model manifest");
     assert!(

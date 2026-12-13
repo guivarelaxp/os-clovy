@@ -15065,25 +15065,24 @@ mod tests {
     async fn local_dictation_passes_m4a_and_language_without_groq_requests() {
         use crate::providers::{
             local_transcriber::{FakeLocalTranscriber, NetworkSentinel, TEST_LOCAL},
-            transcription::{TranscriptionBackend, TEST_BACKEND},
+            transcription::{LocalModelId, LocalSelection, TranscriptionBackend, TEST_BACKEND},
             TEST_ORIGIN,
         };
         let sentinel = NetworkSentinel::start().await;
-        for fail in [false, true] {
+        for (id, fail) in LocalModelId::ALL
+            .into_iter()
+            .flat_map(|id| [(id, false), (id, true)])
+        {
             let fake = Arc::new(FakeLocalTranscriber {
                 fail,
+                expected_model: Some(id),
                 ..Default::default()
             });
             TEST_ORIGIN
                 .scope(
                     sentinel.origin.clone(),
                     TEST_BACKEND.scope(
-                        TranscriptionBackend::Local(
-                            crate::providers::transcription::LocalSelection::fixture(
-                                "/fixture/model",
-                                crate::providers::transcription::LocalModelId::ParakeetUltra,
-                            ),
-                        ),
+                        TranscriptionBackend::Local(LocalSelection::fixture("/fixture/model", id)),
                         TEST_LOCAL.scope(fake.clone(), async {
                             let result = ServiceDictationTranscriber::new(
                                 crate::providers::transcription::current_backend().unwrap(),

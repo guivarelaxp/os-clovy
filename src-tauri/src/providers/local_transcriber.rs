@@ -496,6 +496,42 @@ done"#;
         );
     }
     #[tokio::test]
+    async fn helper_reuses_each_local_model_and_reloads_on_switch() {
+        let (dir, helper) = fake(GOOD, Duration::from_secs(2));
+        let ids = LocalModelId::ALL;
+        for id in ids {
+            helper.select(Some(id));
+            let model = LocalSelection::fixture(dir.path().join(id.as_str()), id);
+            helper.warm(&model).await.unwrap();
+            for language in [None, Some("pt-BR")] {
+                helper
+                    .transcribe(&model, Path::new("/take.wav"), language)
+                    .await
+                    .unwrap();
+            }
+        }
+        helper.shutdown().await;
+        let requests = std::fs::read_to_string(dir.path().join("requests")).unwrap();
+        let messages: Vec<serde_json::Value> = requests
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(messages.len(), 3 * ids.len());
+        for (group, id) in messages.chunks_exact(3).zip(ids) {
+            assert!(group
+                .iter()
+                .all(|request| request["model_id"] == id.as_str()));
+            assert_eq!(group[0]["op"], "load");
+            assert_eq!(
+                group[0]["model_dir"],
+                serde_json::json!(dir.path().join(id.as_str()))
+            );
+            assert!(group[1]["language"].is_null());
+            assert_eq!(group[2]["language"], "pt-BR");
+        }
+    }
+
+    #[tokio::test]
     async fn helper_stall_exit_and_invalid_protocol_are_local_failures() {
         for body in [
             "exec sleep 30",
@@ -568,16 +604,20 @@ done"#;
 pub(crate) struct FakeLocalTranscriber {
     pub calls: std::sync::Mutex<Vec<(PathBuf, Option<String>)>>,
     pub fail: bool,
+    pub expected_model: Option<LocalModelId>,
 }
 #[cfg(test)]
 impl LocalTranscribe for FakeLocalTranscriber {
     fn transcribe<'a>(
         &'a self,
-        _model: &'a LocalSelection,
+        model: &'a LocalSelection,
         audio_path: &'a Path,
         language: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<LocalTranscription, AppError>> + Send + 'a>> {
         Box::pin(async move {
+            if let Some(expected) = self.expected_model {
+                assert_eq!(model.id, expected);
+            }
             self.calls
                 .lock()
                 .unwrap()
