@@ -228,7 +228,9 @@ pub fn secondary_windows(chromium_settled_pids: &mut HashSet<i32>) -> Vec<Window
                     title.as_deref(),
                     Some(target_ax_win.0),
                 );
-                if !private {
+                if !private
+                    && crate::activity::filter::is_browser(&win.app_name, bundle_id.as_deref())
+                {
                     browser_url = resolve_browser_url(target_ax_win.0);
                 }
                 private

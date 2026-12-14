@@ -338,7 +338,18 @@ export type DictationHistoryItemDto = {
   createdAt: string;
 };
 
+export type DictationWindow = {
+  retentionDays: number;
+  availableFrom: string;
+  affected: number;
+  token: string;
+};
+export function dictationRetention(days?: number, token?: string) {
+  return invoke<DictationWindow>("dictation_retention", { request: { days, token } });
+}
+
 export type ListDictationHistoryResponse = {
+  availableFrom?: string;
   items: DictationHistoryItemDto[];
   retentionDays: number;
 };

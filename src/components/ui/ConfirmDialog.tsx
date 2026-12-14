@@ -9,6 +9,7 @@ type ConfirmDialogProps = {
   onConfirm: () => void | Promise<unknown>;
   title: ReactNode;
   description?: ReactNode;
+  className?: string;
   confirmLabel?: string;
   /** Label shown on the confirm button while onConfirm is in flight, for
    * consequential actions whose pending state should read as progress
@@ -24,6 +25,7 @@ export function ConfirmDialog({
   onConfirm,
   title,
   description,
+  className,
   confirmLabel,
   confirmBusyLabel,
   cancelLabel,
@@ -53,6 +55,7 @@ export function ConfirmDialog({
       }}
       title={title}
       description={description}
+      className={className}
       width={420}
       footer={
         <>

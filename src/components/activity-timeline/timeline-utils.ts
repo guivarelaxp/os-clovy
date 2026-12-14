@@ -10,6 +10,16 @@ import type {
   TimelineGapKind,
   TimelinePauseReason,
 } from "../../lib/activity-timeline";
+
+export function formatCoverage(ratio: number, locale: InterfaceLocale) {
+  const percent = new Intl.NumberFormat(intlLocale(locale), {
+    style: "percent",
+    maximumFractionDigits: 1,
+  });
+  const value = percent.format(ratio);
+  return ratio > 0 && value === percent.format(0) ? `<${percent.format(0.001)}` : value;
+}
+
 export const CATEGORY_COLOR_VARS: Record<ActivityCategory, string> = {
   coding: "var(--activity-coding)",
   codeReview: "var(--activity-code-review)",
@@ -20,6 +30,7 @@ export const CATEGORY_COLOR_VARS: Record<ActivityCategory, string> = {
   planning: "var(--activity-planning)",
   deploymentDevops: "var(--activity-deployment-devops)",
   research: "var(--activity-research)",
+  unknown: "var(--muted-foreground)",
   idlePersonal: "var(--activity-idle-personal)",
 };
 
@@ -33,6 +44,7 @@ export const CATEGORY_LABEL_KEYS: Record<ActivityCategory, MessageKey> = {
   planning: "activity.category.planning",
   deploymentDevops: "activity.category.deploymentDevops",
   research: "activity.category.research",
+  unknown: "activity.report.unknown",
   idlePersonal: "activity.category.idlePersonal",
 };
 
@@ -42,6 +54,7 @@ export function gapLabelKey(
 ): MessageKey {
   if (kind === "idle") return "activity.gap.idle";
   if (kind === "sleep") return "activity.gap.sleep";
+  if (kind !== "paused") return `activity.report.${kind}`;
   switch (pauseReason) {
     case "workHours":
       return "activity.gap.pausedWorkHours";
@@ -66,7 +79,7 @@ export function formatDuration(
     return isPt ? "0 min" : "0m";
   }
   if (durationMs < 60_000) {
-    return isPt ? "< 1 min" : "< 1m";
+    return "< 1 min";
   }
   const totalMins = Math.round(durationMs / 60_000);
   const hours = Math.floor(totalMins / 60);

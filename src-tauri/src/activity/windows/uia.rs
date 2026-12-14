@@ -118,6 +118,14 @@ impl Uia {
     /// Enriches a browser window descriptor by extracting the active URL and
     /// detecting private/incognito browsing mode.
     pub(crate) fn describe(&mut self, window: &WindowDescriptor) -> UiaDescription {
+        self.describe_with(window, false)
+    }
+
+    pub(crate) fn describe_with(
+        &mut self,
+        window: &WindowDescriptor,
+        local: bool,
+    ) -> UiaDescription {
         #[cfg(target_os = "windows")]
         {
             use windows::Win32::Foundation::HWND;
@@ -134,7 +142,7 @@ impl Uia {
                             element,
                             walker: walker.clone(),
                         };
-                        return extract_uia_description(&root_node, window.window_title.as_deref());
+                        return description_with(&root_node, window.window_title.as_deref(), local);
                     }
                 }
             }
@@ -332,6 +340,7 @@ fn inspect_description_node<N: UiaNode>(
     documents: &mut usize,
     url: &mut Option<String>,
     complete: &mut bool,
+    local: bool,
 ) -> bool {
     if node.is_password() {
         *complete = false;
@@ -343,9 +352,13 @@ fn inspect_description_node<N: UiaNode>(
             visibility => {
                 *documents += 1;
                 *url = if *documents == 1 && visibility == Some(false) {
-                    node.document_url()
-                        .as_deref()
-                        .and_then(confirmed_document_url)
+                    node.document_url().as_deref().and_then(|value| {
+                        if local {
+                            crate::activity::filter::local_document(value).map(|(path, _)| path)
+                        } else {
+                            confirmed_document_url(value)
+                        }
+                    })
                 } else {
                     None
                 };
@@ -374,7 +387,11 @@ fn inspect_description_node<N: UiaNode>(
 /// A 250 ms deadline, 200-node budget and depth 40 bound traversal. Password
 /// subtrees and document contents are never visited. Missing/ambiguous metadata
 /// or an incomplete walk leaves identity unknown; address edits are not identity.
+#[cfg(test)]
 pub(crate) fn extract_uia_description<N: UiaNode>(root: &N, title: Option<&str>) -> UiaDescription {
+    description_with(root, title, false)
+}
+fn description_with<N: UiaNode>(root: &N, title: Option<&str>, local: bool) -> UiaDescription {
     let deadline = Instant::now() + Duration::from_millis(250);
     let mut private = title.is_some_and(has_private_window_marker);
     if private {
@@ -384,7 +401,14 @@ pub(crate) fn extract_uia_description<N: UiaNode>(root: &N, title: Option<&str>)
     let mut documents = 0;
     let mut complete = true;
     let mut queue = VecDeque::new();
-    if inspect_description_node(root, &mut private, &mut documents, &mut url, &mut complete) {
+    if inspect_description_node(
+        root,
+        &mut private,
+        &mut documents,
+        &mut url,
+        &mut complete,
+        local,
+    ) {
         if let Some(child) = root.first_child() {
             queue.push_back((child, 1usize));
         }
@@ -399,8 +423,14 @@ pub(crate) fn extract_uia_description<N: UiaNode>(root: &N, title: Option<&str>)
             break;
         }
         visited += 1;
-        let descend =
-            inspect_description_node(&node, &mut private, &mut documents, &mut url, &mut complete);
+        let descend = inspect_description_node(
+            &node,
+            &mut private,
+            &mut documents,
+            &mut url,
+            &mut complete,
+            local,
+        );
         if private {
             break;
         }

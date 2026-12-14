@@ -106,11 +106,33 @@ pub trait ActivityPlatform {
 
     /// The focused window of the frontmost app on the main display.
     fn focused_window(&mut self) -> Option<WindowDescriptor>;
+    fn describe_focus(&mut self, _accessibility: bool) -> Option<WindowDescriptor> {
+        self.focused_window()
+    }
+    fn document_reference(
+        &mut self,
+        _window: &WindowDescriptor,
+    ) -> Option<(String, Option<String>)> {
+        None
+    }
+    /// Advance the change marker without ever reading clipboard contents.
+    fn discard_clipboard(&mut self);
 
     /// Milliseconds since any system input, without recording its contents.
     /// Platforms without this signal keep the legacy useful-frame rule.
     fn system_idle_ms(&self) -> Option<u64> {
         None
+    }
+
+    /// Read-only state. None means the OS cannot provide a reliable observation.
+    fn parallel_windows(&mut self) -> Option<Vec<(WindowDescriptor, bool)>> {
+        None
+    }
+    fn audio_activity(&mut self) -> super::parallel::AudioActivity {
+        Default::default()
+    }
+    fn audio_windows(&mut self, _pids: &[i32]) -> Vec<WindowDescriptor> {
+        Vec::new()
     }
 
     /// The topmost window of every secondary display (one per display).
@@ -136,4 +158,15 @@ pub trait ActivityPlatform {
 
     /// Free bytes on the volume holding `path`.
     fn free_disk_bytes(&self, path: &Path) -> Option<u64>;
+}
+
+/// An OS boundary contains no title or text. Resolve the descriptor and all
+/// privacy gates on the capture thread before using even the app identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    Focus(i32, Option<u32>),
+    Sleep(bool),
+    Session(bool),
+    Lock(bool),
+    Unknown,
 }

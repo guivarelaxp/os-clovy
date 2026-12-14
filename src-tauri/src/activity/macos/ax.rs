@@ -9,7 +9,9 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_foundation::url::CFURLRef;
 use objc2_app_kit::NSWorkspace;
 
-use crate::activity::filter::{has_private_window_marker, normalize_browser_url};
+#[cfg(test)]
+use crate::activity::filter::normalize_browser_url;
+use crate::activity::filter::{has_private_window_marker, is_browser};
 use crate::activity::macos::native::{
     ax_get_window_id, copy_ax_windows, copy_children, copy_string_attr, element_screen_rect,
     enable_chromium_accessibility, kAXErrorSuccess, AXUIElementCopyAttributeValue,
@@ -97,7 +99,7 @@ pub fn is_private_window(
     }
 
     let Some(win) = win_elem else {
-        return false;
+        return true;
     };
 
     // Shallow search in toolbar/groups for private badge / indicator (budget: 120 nodes, depth: 5)
@@ -111,6 +113,7 @@ pub fn is_private_window(
         bound_messaging(elem);
         visited += 1;
         if visited > 120 || Instant::now() >= deadline {
+            found = true;
             if elem != win {
                 unsafe { CFRelease(elem as CFTypeRef) };
             }
@@ -118,13 +121,14 @@ pub fn is_private_window(
         }
 
         let role = unsafe { copy_string_attr(elem, "AXRole") }.unwrap_or_default();
-        let marked = role != "AXSecureTextField"
-            && ["AXTitle", "AXDescription"].iter().any(|name| {
-                unsafe { copy_string_attr(elem, name) }
-                    .is_some_and(|text| has_private_window_marker(&text))
-            });
+        let marked = role.is_empty()
+            || role != "AXSecureTextField"
+                && ["AXTitle", "AXDescription"].iter().any(|name| {
+                    unsafe { copy_string_attr(elem, name) }
+                        .is_some_and(|text| has_private_window_marker(&text))
+                });
 
-        if !marked && role != "AXSecureTextField" && depth < 5 {
+        if !marked && role != "AXSecureTextField" && role != "AXWebArea" && depth < 5 {
             let children = unsafe { copy_children(elem) };
             for child in children {
                 // Released when popped, or in the drain below.
@@ -152,11 +156,11 @@ pub fn is_private_window(
         }
     }
 
-    found
+    found || Instant::now() >= deadline
 }
 
 /// Finds the browser URL by searching for `AXWebArea` under `win_elem`, then
-/// reading its `AXURL` attribute. Falls back to an address field if cheap.
+/// reading its `AXURL` attribute. Never accept an editable address as document identity.
 pub fn resolve_browser_url(win_elem: AXUIElementRef) -> Option<String> {
     if win_elem.is_null() {
         return None;
@@ -165,13 +169,15 @@ pub fn resolve_browser_url(win_elem: AXUIElementRef) -> Option<String> {
     let mut queue = VecDeque::new();
     queue.push_back((win_elem, 0usize));
     let mut visited = 0usize;
-    let mut fallback_url = None;
+    let mut document = None;
+    let mut areas = 0;
     let deadline = Instant::now() + BROWSER_URL_BUDGET;
 
     while let Some((elem, depth)) = queue.pop_front() {
         bound_messaging(elem);
         visited += 1;
         if visited > 200 || Instant::now() >= deadline {
+            document = None;
             if elem != win_elem {
                 unsafe { CFRelease(elem as CFTypeRef) };
             }
@@ -181,6 +187,7 @@ pub fn resolve_browser_url(win_elem: AXUIElementRef) -> Option<String> {
         let role = unsafe { copy_string_attr(elem, "AXRole") }.unwrap_or_default();
 
         if role == "AXWebArea" {
+            areas += 1;
             let url_attr = CFString::new("AXURL");
             let mut value: CFTypeRef = std::ptr::null();
             let err = unsafe {
@@ -206,41 +213,11 @@ pub fn resolve_browser_url(win_elem: AXUIElementRef) -> Option<String> {
                     CFRelease(value);
                 }
 
-                if let Some(raw) = extracted {
-                    if let Some(norm) = normalize_browser_url(&raw) {
-                        // Cleanup remaining items
-                        if elem != win_elem {
-                            unsafe {
-                                CFRelease(elem as CFTypeRef);
-                            }
-                        }
-                        while let Some((e, _)) = queue.pop_front() {
-                            if e != win_elem {
-                                unsafe {
-                                    CFRelease(e as CFTypeRef);
-                                }
-                            }
-                        }
-                        return Some(norm);
-                    }
-                }
+                document =
+                    extracted.filter(|value| crate::activity::filter::clean_link(value).is_some());
             }
         }
-
-        // Cheap address field fallback (e.g. AXTextField with identifier or value looking like URL)
-        if fallback_url.is_none() && (role == "AXTextField" || role == "AXComboBox") {
-            let desc = unsafe { copy_string_attr(elem, "AXDescription") }.unwrap_or_default();
-            let val = unsafe { copy_string_attr(elem, "AXValue") }.unwrap_or_default();
-            if (desc.to_lowercase().contains("address") || desc.to_lowercase().contains("search"))
-                && !val.is_empty()
-            {
-                if let Some(norm) = normalize_browser_url(&val) {
-                    fallback_url = Some(norm);
-                }
-            }
-        }
-
-        if depth < 10 {
+        if role != "AXWebArea" && role != "AXSecureTextField" && depth < 10 {
             let children = unsafe { copy_children(elem) };
             for child in children {
                 queue.push_back((child, depth + 1));
@@ -262,7 +239,11 @@ pub fn resolve_browser_url(win_elem: AXUIElementRef) -> Option<String> {
         }
     }
 
-    fallback_url
+    if areas == 1 && Instant::now() < deadline {
+        document
+    } else {
+        None
+    }
 }
 
 /// Deduplicates adjacent repeated strings and joins them up to `max_chars`.
@@ -346,9 +327,7 @@ pub fn focused_window(chromium_settled_pids: &mut HashSet<i32>) -> Option<Window
     let target_win: Option<AutoAxElement> = if err == kAXErrorSuccess && !win_ref.is_null() {
         Some(AutoAxElement(win_ref as AXUIElementRef))
     } else {
-        // Fallback to first window in AXWindows
-        let windows = unsafe { copy_ax_windows(app_elem) };
-        take_window(windows, |_| true)
+        None
     };
 
     let Some(win) = target_win else {
@@ -357,18 +336,7 @@ pub fn focused_window(chromium_settled_pids: &mut HashSet<i32>) -> Option<Window
     };
 
     let window_title = unsafe { copy_string_attr(win.0, "AXTitle") };
-    let mut window_id = unsafe { ax_get_window_id(win.0) };
-
-    // Fallback: match window_id via CG visible windows for this pid
-    if window_id.is_none() {
-        let visible = crate::activity::macos::native::visible_windows();
-        if let Some(matching) = visible
-            .iter()
-            .find(|w| w.pid == pid && w.layer == 0 && w.is_on_screen)
-        {
-            window_id = Some(matching.window_id);
-        }
-    }
+    let window_id = Some(unsafe { ax_get_window_id(win.0) }?);
 
     // Display ID via window bounds vs displays
     let display_id = if let Some(rect) = unsafe { element_screen_rect(win.0) } {
@@ -388,7 +356,7 @@ pub fn focused_window(chromium_settled_pids: &mut HashSet<i32>) -> Option<Window
         window_title.as_deref(),
         Some(win.0),
     );
-    let browser_url = if private_window {
+    let browser_url = if private_window || !is_browser(&app_name, bundle_id.as_deref()) {
         None
     } else {
         resolve_browser_url(win.0)
@@ -407,6 +375,23 @@ pub fn focused_window(chromium_settled_pids: &mut HashSet<i32>) -> Option<Window
         window_id,
         display_id,
     })
+}
+
+/// Only a verified AX window can supply an explicit local document.
+pub fn document(window: &WindowDescriptor) -> Option<(String, Option<String>)> {
+    let id = window.window_id?;
+    let app = unsafe { AXUIElementCreateApplication(window.pid) };
+    if app.is_null() {
+        return None;
+    }
+    let app = AutoAxElement(app);
+    bound_messaging(app.0);
+    let win = take_window(
+        unsafe { copy_ax_windows(app.0) },
+        |w| unsafe { ax_get_window_id(w.0) } == Some(id),
+    )?;
+    let raw = unsafe { copy_string_attr(win.0, "AXDocument") }?;
+    crate::activity::filter::local_document(&raw)
 }
 
 /// Performs a bounded walk of `window`'s AX tree extracting visible text.
@@ -433,7 +418,7 @@ pub fn accessibility_text(window: &WindowDescriptor) -> Option<String> {
             ax_windows,
             |w| unsafe { ax_get_window_id(w.0) } == Some(target_wid),
         ),
-        None => take_window(ax_windows, |_| true),
+        None => take_window(ax_windows, |_| false),
     };
 
     let Some(win) = matching_win else {
@@ -549,6 +534,11 @@ pub fn accessibility_text(window: &WindowDescriptor) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precision_levels_browser_without_a_verifiable_window_is_excluded() {
+        assert!(is_private_window("Safari", None, Some("Example"), None));
+    }
 
     #[test]
     fn test_normalize_browser_url() {

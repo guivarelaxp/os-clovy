@@ -137,7 +137,30 @@ pub fn plan_fold(
     placements: &[Placement],
 ) -> FoldPlan {
     let mut plan = FoldPlan::default();
+    // Provider placement numbers refer only to its own estimates. Local
+    // observations get independent rows, unknown seconds stay outside the fold.
     let mut assigned: HashSet<usize> = HashSet::new();
+    for (index, row) in activities.iter().enumerate() {
+        use super::hour::TimeOrigin;
+        if matches!(row.origin, TimeOrigin::Observed | TimeOrigin::Unassigned)
+            || row.seconds == Some(0)
+        {
+            assigned.insert(index);
+        }
+        if row.origin == TimeOrigin::Observed {
+            let seconds = row.seconds.unwrap_or(row.minutes * 60);
+            plan.creates.push(Create {
+                title: short_title(&row.description),
+                summary: row.description.clone(),
+                minutes: row.minutes,
+                seconds,
+                note: row.description.clone(),
+                periods: row.periods.clone(),
+                located_minutes: row.minutes,
+                located_seconds: seconds,
+            });
+        }
+    }
     let activity_seconds =
         |activity: &HourActivity| -> i64 { activity.seconds.unwrap_or(activity.minutes * 60) };
     let located_sec = |indices: &[usize]| -> i64 {
@@ -254,7 +277,7 @@ pub fn plan_fold(
 /// The fold prompt: the day's workstreams and this hour's numbered
 /// activities, both written earlier from captured text, inside the
 /// untrusted-data fence.
-pub fn prompt(prior: &[WorkstreamDto], hour_label: &str, activities: &[HourActivity]) -> String {
+pub fn anchors(prior: &[WorkstreamDto]) -> String {
     let anchors: Vec<Value> = prior
         .iter()
         .map(|workstream| {
@@ -270,6 +293,9 @@ pub fn prompt(prior: &[WorkstreamDto], hour_label: &str, activities: &[HourActiv
     } else {
         serde_json::to_string_pretty(&anchors).unwrap_or_default()
     };
+    prompts::fence(&anchors)
+}
+pub fn prompt(prior: &[WorkstreamDto], hour_label: &str, activities: &[HourActivity]) -> String {
     let numbered: Vec<String> = activities
         .iter()
         .enumerate()
@@ -284,7 +310,7 @@ pub fn prompt(prior: &[WorkstreamDto], hour_label: &str, activities: &[HourActiv
         .collect();
     format!(
         "=== CURRENT WORKSTREAMS (anchors; keep them as they are) ===\n{}\n\n=== NEW HOUR {hour_label}: place these activities only ===\n{}\n",
-        prompts::fence(&anchors),
+        anchors(prior),
         prompts::fence(&numbered.join("\n"))
     )
 }
@@ -295,6 +321,7 @@ mod tests {
 
     fn activity(description: &str, minutes: i64) -> HourActivity {
         HourActivity {
+            origin: Default::default(),
             description: description.into(),
             minutes,
             seconds: None,

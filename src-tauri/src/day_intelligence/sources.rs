@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::query::query;
 use sqlx::row::Row;
 use sqlx_sqlite::SqlitePool;
@@ -143,6 +143,12 @@ pub fn append_dictations(data: &mut String, notes: &[DictationNote], count: usiz
 }
 
 pub trait DaySources: Send + Sync {
+    fn partition(&self) -> String {
+        String::new()
+    }
+    fn current(&self, _settings: &crate::activity::settings::ActivitySettings) -> bool {
+        true
+    }
     fn dictations<'a>(
         &'a self,
         _from: DateTime<Utc>,
@@ -282,6 +288,9 @@ pub fn meetings_from_rows(
 
 /// The app's sources: the main database and the activity database.
 pub struct AppSources {
+    /// MCP grants are bound to their own partition. Foreground requests
+    /// additionally require the active partition to remain unchanged.
+    pub bound: bool,
     pub app: AppHandle,
     /// Host-bound note partition. Activity and coding-agent stores stay installation-wide.
     pub profile: Option<String>,
@@ -291,6 +300,20 @@ pub(crate) fn profile_for_notes(pinned: Option<&str>, current: impl FnOnce() -> 
 }
 
 impl DaySources for AppSources {
+    fn partition(&self) -> String {
+        profile_for_notes(self.profile.as_deref(), || {
+            crate::commands::active_profile(&self.app)
+        })
+    }
+    fn current(&self, settings: &crate::activity::settings::ActivitySettings) -> bool {
+        use tauri::Manager;
+        (self.bound || self.partition() == crate::commands::active_profile(&self.app))
+            && self
+                .app
+                .state::<crate::activity::ActivityState>()
+                .runtime()
+                .is_some_and(|r| r.shared().settings() == *settings)
+    }
     fn dictations<'a>(
         &'a self,
         from: DateTime<Utc>,
@@ -308,8 +331,7 @@ impl DaySources for AppSources {
             let profile = profile_for_notes(self.profile.as_deref(), || {
                 crate::commands::active_profile(&self.app)
             });
-            let cutoff = crate::db::repositories::dictation_history_cutoff_timestamp();
-            dictations_between(&repositories.pool, &profile, from, to, zone, &cutoff).await
+            dictations_between(&repositories.pool, &profile, from, to, zone, Utc::now()).await
         })
     }
 
@@ -412,10 +434,16 @@ pub(crate) async fn dictations_between(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     zone: &dyn LocalZone,
-    cutoff: &str,
+    now: DateTime<Utc>,
 ) -> Vec<DictationNote> {
+    let Ok(mut tx) = pool.begin().await else {
+        return vec![];
+    };
+    let Ok(window) = crate::db::repositories::dictation_window(&mut tx, profile, now).await else {
+        return vec![];
+    };
     let rows = query("SELECT created_at, app_bundle_id, text FROM dictation_history WHERE profile = ? AND julianday(created_at) >= julianday(?) AND julianday(created_at) < julianday(?) AND julianday(created_at) >= julianday(?) ORDER BY julianday(created_at), rowid")
-        .bind(profile).bind(from.to_rfc3339()).bind(to.to_rfc3339()).bind(cutoff).fetch_all(pool).await.unwrap_or_else(|error| {
+        .bind(profile).bind(from.to_rfc3339()).bind(to.to_rfc3339()).bind(window.available_from).fetch_all(&mut *tx).await.unwrap_or_else(|error| {
             tracing::warn!(%error, "day summary: dictations could not be read"); Vec::new()
         });
     rows.into_iter()
@@ -508,6 +536,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn dictations_query_is_partitioned_ordered_and_half_open() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        query("CREATE TABLE dictation_retention(profile TEXT PRIMARY KEY,days INTEGER,floor_ms INTEGER,revision INTEGER)").execute(&pool).await.unwrap();
         query("CREATE TABLE dictation_history (profile TEXT, created_at TEXT, app_bundle_id TEXT, text TEXT)").execute(&pool).await.unwrap();
         for (profile, at, text) in [
             ("a", "2026-01-01T14:30:00Z", "second"),
@@ -527,7 +556,7 @@ pub(crate) mod tests {
         let from = parse_time("2026-01-01T14:00:00Z").unwrap();
         let to = parse_time("2026-01-01T15:00:00Z").unwrap();
         let zone = FixedZone(chrono::FixedOffset::east_opt(0).unwrap());
-        let notes = dictations_between(&pool, "a", from, to, &zone, "2025-12-25T00:00:00Z").await;
+        let notes = dictations_between(&pool, "a", from, to, &zone, to).await;
         assert_eq!(
             notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
             ["first", "second"]
@@ -539,6 +568,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn dictations_exclude_expired_rows_without_deleting_them() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        query("CREATE TABLE dictation_retention(profile TEXT PRIMARY KEY,days INTEGER,floor_ms INTEGER,revision INTEGER)").execute(&pool).await.unwrap();
         query("CREATE TABLE dictation_history (profile TEXT, created_at TEXT, app_bundle_id TEXT, text TEXT)").execute(&pool).await.unwrap();
         for (profile, at, text) in [
             ("a", "2026-10-24T11:59:59.999Z", "expired"),
@@ -558,8 +588,15 @@ pub(crate) mod tests {
         let from = parse_time("2026-10-24T00:00:00Z").unwrap();
         let to = parse_time("2026-10-26T00:00:00Z").unwrap();
         let zone = FixedZone(chrono::FixedOffset::east_opt(0).unwrap());
-        let notes =
-            dictations_between(&pool, "a", from, to, &zone, "2026-10-24T12:00:00.000Z").await;
+        let notes = dictations_between(
+            &pool,
+            "a",
+            from,
+            to,
+            &zone,
+            parse_time("2026-10-31T12:00:00Z").unwrap(),
+        )
+        .await;
         assert_eq!(
             notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
             ["at cutoff", "recent"]
@@ -850,5 +887,348 @@ mod bound_note_profile_tests {
             panic!("bound read consulted UI selection")
         });
         assert_eq!(selected, "bound-profile");
+    }
+}
+
+use super::trends::overlap;
+use crate::activity::timeline::stats::{union, ActivityReport};
+use crate::connectors::{self, google, policy};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalendarState {
+    Ready,
+    Unavailable,
+    Denied,
+    Disconnected,
+    Revoked,
+    Error,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "source", deny_unknown_fields)]
+pub enum CalendarRequest {
+    Local,
+    Google { account: String },
+    Accounts,
+    Disconnect,
+}
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Planned {
+    pub reference: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub title: Option<String>,
+    conflict: bool,
+    partial: bool,
+    observed_ms: i64,
+    meeting_ms: i64,
+    confirmed: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Agenda {
+    state: CalendarState,
+    events: Vec<Planned>,
+    accounts: Vec<String>,
+    planned_ms: i64,
+    observed_ms: i64,
+}
+impl Agenda {
+    pub fn empty(state: CalendarState) -> Self {
+        Self {
+            state,
+            events: vec![],
+            accounts: vec![],
+            planned_ms: 0,
+            observed_ms: 0,
+        }
+    }
+    pub fn compare(
+        state: CalendarState,
+        events: Vec<Planned>,
+        report: &ActivityReport,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Self {
+        if state != CalendarState::Ready {
+            return Self::empty(state);
+        }
+        let mut events = events
+            .into_iter()
+            .filter_map(|mut e| {
+                e.start_ms = e.start_ms.max(from.timestamp_millis());
+                e.end_ms = e.end_ms.min(to.timestamp_millis());
+                (e.end_ms > e.start_ms).then_some(e)
+            })
+            .collect::<Vec<_>>();
+        events.sort_by_key(|e| (e.start_ms, e.end_ms));
+        let meetings = union(
+            report
+                .parallel
+                .iter()
+                .filter(|p| p.signal == "meeting")
+                .map(|p| (p.start_ms, p.end_ms))
+                .collect(),
+        );
+        let mut latest = 0;
+        for i in 0..events.len() {
+            let (a, b) = (events[i].start_ms, events[i].end_ms);
+            if i > 0 && events[latest].end_ms > a {
+                events[latest].conflict = true;
+                events[i].conflict = true;
+            }
+            if b > events[latest].end_ms {
+                latest = i;
+            }
+            let e = &mut events[i];
+            e.reference = crate::activity::attribution::opaque("planned", &format!("{a}:{b}:{i}"));
+            e.partial = overlap(&report.covered, a, b) < b - a;
+            e.observed_ms = overlap(&report.interactions, a, b);
+            e.meeting_ms = overlap(&meetings, a, b);
+            // A calendar RSVP or coincident recording is not an attendance receipt.
+            e.confirmed = false;
+        }
+        let spans = union(events.iter().map(|p| (p.start_ms, p.end_ms)).collect());
+        Self {
+            state,
+            planned_ms: spans.iter().map(|(a, b)| b - a).sum(),
+            observed_ms: spans
+                .iter()
+                .map(|&(a, b)| overlap(&report.interactions, a, b))
+                .sum(),
+            events,
+            accounts: vec![],
+        }
+    }
+}
+pub(crate) fn google_plan(rows: Vec<google::EventSummary>, zone: &dyn LocalZone) -> Vec<Planned> {
+    let at = |s: &str| {
+        parse_time(s).or_else(|| {
+            super::schedule::day_bounds(zone, super::schedule::parse_day(s)?).map(|r| r.0)
+        })
+    };
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter()
+        .filter(|e| e.is_planned() && seen.insert(e.id.clone()))
+        .filter_map(|e| {
+            Some(Planned {
+                start_ms: at(e.start.as_deref()?)?.timestamp_millis(),
+                end_ms: at(e.end.as_deref()?)?.timestamp_millis(),
+                title: e.summary.map(|t| t.chars().take(160).collect()),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+fn granted(accounts: &[connectors::ConnectorAccount], account: &str) -> bool {
+    [policy::CALENDAR_READONLY, policy::CALENDAR_EVENTS]
+        .iter()
+        .any(|scope| {
+            connectors::check_account_grant(
+                accounts,
+                account,
+                connectors::ConnectorProvider::Google,
+                scope,
+                false,
+            )
+            .is_ok()
+        })
+}
+async fn google_calendar(
+    app: &AppHandle,
+    account: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    valid: &impl Fn() -> bool,
+) -> Result<Vec<Planned>, CalendarState> {
+    use CalendarState::*;
+    let mut rows = vec![];
+    let mut params = google::ListEventsParams {
+        time_min: Some(from.to_rfc3339()),
+        time_max: Some(to.to_rfc3339()),
+        max_results: Some(250),
+        ..Default::default()
+    };
+    for _ in 0..10 {
+        let accounts = connectors::list_google_accounts(app)
+            .await
+            .map_err(|_| Unavailable)?;
+        if !valid() || !granted(&accounts, account) {
+            return Err(if rows.is_empty() { Denied } else { Revoked });
+        }
+        let token = connectors::google_access_token(app, account)
+            .await
+            .map_err(|_| Revoked)?;
+        if !valid() {
+            return Err(Revoked);
+        }
+        let page = google::list_events(&token, &params)
+            .await
+            .map_err(|e| match e {
+                google::GoogleApiError::Unauthorized
+                | google::GoogleApiError::Api { status: 403, .. } => Revoked,
+                _ => Error,
+            })?;
+        rows.extend(page.items);
+        params.page_token = page.next_page_token;
+        if params.page_token.is_none() {
+            let current = connectors::list_google_accounts(app)
+                .await
+                .map_err(|_| Unavailable)?;
+            if !valid() || !granted(&current, account) {
+                return Err(Revoked);
+            }
+            return Ok(google_plan(rows, &super::schedule::SystemZone));
+        }
+    }
+    Err(Error)
+}
+
+pub(super) async fn calendar(
+    app: &AppHandle,
+    request: CalendarRequest,
+    report: &ActivityReport,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    valid: impl Fn() -> bool,
+) -> Agenda {
+    use CalendarState::*;
+    let result = match request {
+        CalendarRequest::Disconnect => return Agenda::empty(Disconnected),
+        CalendarRequest::Accounts => {
+            let Ok(accounts) = connectors::list_google_accounts(app).await else {
+                return Agenda::empty(Unavailable);
+            };
+            let mut response = Agenda::empty(Ready);
+            response.accounts = accounts
+                .iter()
+                .filter(|row| granted(&accounts, &row.account_id))
+                .map(|row| row.account_id.clone())
+                .collect();
+            if response.accounts.is_empty() {
+                response.state = if accounts.is_empty() {
+                    Disconnected
+                } else {
+                    Denied
+                };
+            }
+            return response;
+        }
+        CalendarRequest::Google { account } => {
+            google_calendar(app, &account, from, to, &valid).await
+        }
+        CalendarRequest::Local => {
+            tauri::async_runtime::spawn_blocking(move || local_events(from, to))
+                .await
+                .unwrap_or(Err(Error))
+        }
+    };
+    if !valid() {
+        return Agenda::empty(Revoked);
+    }
+    match result {
+        Ok(rows) => Agenda::compare(Ready, rows, report, from, to),
+        Err(reason) => Agenda::empty(reason),
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn local_events(_: DateTime<Utc>, _: DateTime<Utc>) -> Result<Vec<Planned>, CalendarState> {
+    Err(CalendarState::Unavailable)
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "EventKit", kind = "framework")]
+extern "C" {}
+
+#[cfg(target_os = "macos")]
+fn local_events(from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Planned>, CalendarState> {
+    use objc2::{
+        msg_send,
+        rc::{autoreleasepool, Retained},
+        runtime::{AnyClass, AnyObject},
+    };
+    use CalendarState::*;
+    // EventKit objects stay on this worker and live only for the autorelease
+    // pool. Read authorization is checked without a permission request.
+    autoreleasepool(|_| unsafe {
+        let cls = AnyClass::get(c"EKEventStore").ok_or(Unavailable)?;
+        let date = AnyClass::get(c"NSDate").ok_or(Unavailable)?;
+        let status: isize = msg_send![cls,authorizationStatusForEntityType:0usize];
+        if status != 3 {
+            return Err(Denied);
+        }
+        let store: Retained<AnyObject> = msg_send![cls, new];
+        let start: *mut AnyObject =
+            msg_send![date,dateWithTimeIntervalSince1970:from.timestamp() as f64];
+        let end: *mut AnyObject =
+            msg_send![date,dateWithTimeIntervalSince1970:to.timestamp() as f64];
+        let predicate: *mut AnyObject = msg_send![&*store,predicateForEventsWithStartDate:start, endDate:end, calendars:std::ptr::null::<AnyObject>()];
+        if predicate.is_null() {
+            return Err(Error);
+        }
+        let array: *mut AnyObject = msg_send![&*store,eventsMatchingPredicate:predicate];
+        if array.is_null() {
+            return Err(Unavailable);
+        }
+        let count: usize = msg_send![array, count];
+        let mut rows = vec![];
+        for index in 0..count {
+            let event: *mut AnyObject = msg_send![array,objectAtIndex:index];
+            let state: isize = msg_send![event, status];
+            if state == 3 {
+                continue;
+            }
+            let a: *mut AnyObject = msg_send![event, startDate];
+            let b: *mut AnyObject = msg_send![event, endDate];
+            if a.is_null() || b.is_null() {
+                continue;
+            }
+            let a: f64 = msg_send![a, timeIntervalSince1970];
+            let b: f64 = msg_send![b, timeIntervalSince1970];
+            let title: *mut objc2_foundation::NSString = msg_send![event, title];
+            rows.push(Planned {
+                start_ms: (a * 1000.).round() as i64,
+                end_ms: (b * 1000.).round() as i64,
+                title: title
+                    .as_ref()
+                    .map(|s| s.to_string().chars().take(160).collect()),
+                ..Default::default()
+            });
+        }
+        let status: isize = msg_send![cls,authorizationStatusForEntityType:0usize];
+        if status != 3 {
+            return Err(Revoked);
+        }
+        Ok(rows)
+    })
+}
+#[cfg(test)]
+mod precision_calendar_access {
+    #[test]
+    fn denied_disconnected_and_revoked_sources_clear_events() {
+        use super::{Agenda, CalendarState::*, Planned};
+        for (reason, state) in [
+            (Denied, "denied"),
+            (Disconnected, "disconnected"),
+            (Revoked, "revoked"),
+            (Unavailable, "unavailable"),
+        ] {
+            let now = chrono::Utc::now();
+            let current = serde_json::json!(Agenda::compare(
+                reason,
+                vec![Planned {
+                    start_ms: now.timestamp_millis(),
+                    end_ms: now.timestamp_millis() + 1000,
+                    ..Default::default()
+                }],
+                &Default::default(),
+                now,
+                now + chrono::Duration::hours(1)
+            ));
+            assert_eq!(current["state"], state);
+            assert_eq!(current["events"], serde_json::json!([]));
+        }
     }
 }

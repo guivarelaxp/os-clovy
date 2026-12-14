@@ -111,6 +111,24 @@ const mocks = vi.hoisted(() => ({
   gatewayEventHandlers: new Set<(event: Record<string, unknown>) => void>(),
 }));
 
+vi.mock("../lib/activity-capture", async (original) => {
+  const actual = await original<typeof import("../lib/activity-capture")>();
+  return {
+    ...actual,
+    activityStatus: async () => ({
+      supported: true,
+      settings: actual.DEFAULT_ACTIVITY_SETTINGS,
+      manualPause: false,
+      state: { kind: "active" },
+      permissions: {
+        accessibility: "granted",
+        screenRecording: "granted",
+        inputMonitoring: "granted",
+      },
+    }),
+  };
+});
+
 vi.mock("@tauri-apps/api/event", () => ({
   listen: mocks.listen,
 }));
@@ -568,6 +586,13 @@ describe("App shortcuts", () => {
     );
     expect(screen.getByRole("tab", { name: "Today" })).toHaveAttribute("data-active", "true");
     expect(closeTabListenerCount()).toBe(1);
+  });
+
+  it("opens Activity directly from the capture menu", async () => {
+    render(<App />);
+    await waitFor(() => expect(mocks.listeners.has(OPEN_SETTINGS_EVENT)).toBe(true));
+    act(() => mocks.listeners.get(OPEN_SETTINGS_EVENT)?.({ payload: "activity" }));
+    expect(await screen.findByRole("heading", { name: "Activity" })).toBeInTheDocument();
   });
 
   it("opens settings from the native app menu event", async () => {

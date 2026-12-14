@@ -336,8 +336,8 @@ describe("Day summary", () => {
     );
   });
 
-  it("shows '< 1 min' for a 40s activity and never '0 min' in DaySummaryPanel", async () => {
-    applyInterfaceLocale("pt-BR");
+  it.each(["en", "pt-BR"] as const)("shows '< 1 min' for 40s in %s", async (locale) => {
+    applyInterfaceLocale(locale);
     const dayWithShortActivity: DayIntelligenceDto = {
       ...readyDay,
       day: DAY,
@@ -444,5 +444,351 @@ describe("Day summary settings", () => {
       ...settings,
       notifications: { ...settings.notifications, enabled: false },
     });
+  });
+});
+
+describe("Measured activity in Today", () => {
+  const coverage = {
+    basic: 0.6,
+    content: 0.4,
+    eligibleMs: 6000000,
+    combined: 0.7,
+    importedOnlyMs: 600000,
+    expiredMs: 0,
+    failureMs: 600000,
+    unknownMs: 1800000,
+    recordedDays: 1,
+    partialDays: 1,
+  };
+  const measurement = {
+    version: 2,
+    stale: true,
+    revision: 3,
+    foregroundMs: 1560000,
+    interactionMs: 1500000,
+    observedMs: 1500000,
+    estimableMs: 0,
+    unassignedMs: 60000,
+    coverage,
+  };
+  const startMs = Date.parse("2026-10-04T12:00Z"),
+    endMs = startMs + 1560000;
+  const current = { measurement, startMs, endMs, focusMs: 1500000 };
+  const sample = {
+    reference: "abc",
+    sessionId: 15,
+    startMs,
+    endMs,
+    objective: "Atlas",
+    origin: "rule",
+    decision: "pending",
+    corrected: false,
+    revision: 3,
+  };
+  const trends = {
+    available: true,
+    tags: ["Dev"],
+    goals: [],
+    focusMs: 1500000,
+    longestMs: 1500000,
+    interruptions: 1,
+    interruptionMs: 60000,
+    returns: 1,
+    appSwitches: 2,
+    objectiveSwitches: 0,
+    hours: [
+      {
+        startMs: startMs - 3600000,
+        endMs: startMs,
+        coveredMs: 0,
+        focusMs: 0,
+        returns: 0,
+        appSwitches: 0,
+        objectiveSwitches: 0,
+        interruptions: 0,
+      },
+      {
+        coveredMs: endMs - startMs,
+        startMs,
+        endMs,
+        focusMs: 1500000,
+        returns: 1,
+        appSwitches: 2,
+        objectiveSwitches: 0,
+        interruptions: 1,
+      },
+    ],
+    blocks: [
+      {
+        startMs,
+        endMs,
+        objective: "Atlas",
+        origins: ["rule"],
+        durationMs: 1500000,
+        interruptionMs: 60000,
+      },
+    ],
+  };
+  const report = {
+    measurement: { ...measurement, stale: false },
+    trends,
+    comparison: {
+      unequal: true,
+      current,
+      previous: {
+        ...current,
+        measurement: { ...measurement, coverage: { ...coverage, basic: 0.2 } },
+      },
+    },
+    projects: [
+      {
+        name: "Atlas",
+        humanMs: 1500000,
+        executionMs: null,
+        waitingMs: null,
+        origins: ["rule"],
+        sources: [],
+        failed: 0,
+        attempts: 0,
+        completed: 0,
+        delivered: 0,
+        reopened: 0,
+        blocked: 0,
+        interventions: 0,
+      },
+    ],
+    unavailable: ["zeron"],
+    calibration: {
+      correct: 16,
+      evaluated: 20,
+      pending: 5,
+      abstained: 0,
+      corrected: 1,
+      unclassified: 1,
+      paired: 20,
+      pairedCorrect: 16,
+      previousCorrect: 15,
+      samples: [sample],
+    },
+  };
+  beforeEach(() => {
+    applyInterfaceLocale("en");
+    invokeMock.mockImplementation(async (cmd, { request } = {}) => {
+      if (cmd === "day_intelligence_day")
+        return {
+          ...readyDay,
+          provider: "missing",
+          summary: null,
+          panels: { ...readyDay.panels, measurement },
+        };
+      if (cmd !== "day_activity_report") return;
+      if (request.calendar)
+        return request.calendar.source === "disconnect"
+          ? { state: "disconnected", events: [], accounts: [] }
+          : {
+              state: "ready",
+              events: [
+                {
+                  startMs,
+                  endMs,
+                  reference: "calendar",
+                  title: "Design",
+                  partial: true,
+                  observedMs: 0,
+                  meetingMs: 0,
+                  confirmed: false,
+                  conflict: true,
+                },
+              ],
+              plannedMs: 1560000,
+              observedMs: 0,
+              accounts: [],
+            };
+      if (request.update?.action === "save")
+        return {
+          ...report,
+          trends: { ...trends, goals: [{ ...request.update.goal, actualMs: 1500000, met: true }] },
+        };
+      if (request.update?.action === "review")
+        return {
+          ...report,
+          calibration: {
+            ...report.calibration,
+            abstained: 1,
+            pending: 4,
+            samples: [{ ...sample, decision: "abstained" }],
+          },
+        };
+      return report;
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    applyInterfaceLocale("en");
+  });
+  const open = async (name: string) => {
+    render(<DaySummaryPanel day={DAY} />);
+    fireEvent.click(await screen.findByRole("button", { name }));
+  };
+  it("keeps goals editable without a provider and separates switches from interruptions", async () => {
+    await open("Focus and goals");
+    expect(await screen.findByText(/2 app switches/)).toBeInTheDocument();
+    expect(screen.getByText(/Totals are current/)).toBeInTheDocument();
+    expect(screen.getByText(/1m excluded/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "Dev" } });
+    fireEvent.change(screen.getByLabelText("Role"), { target: { value: "focus" } });
+    fireEvent.change(screen.getByLabelText("Daily minimum (min)"), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText("Daily maximum (min)"), { target: { value: "55" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save goal" }));
+    expect(await screen.findByText("Goal met")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("day_activity_report", {
+      request: expect.objectContaining({
+        day: DAY,
+        update: { action: "save", goal: { tag: "Dev", role: "focus", minimum: 25, maximum: 55 } },
+      }),
+    });
+  });
+  it("compares four periods with explicit unequal coverage", async () => {
+    await open("Compare periods");
+    for (const period of ["week", "month", "year", "day"]) {
+      fireEvent.change(await screen.findByLabelText("Period"), { target: { value: period } });
+      await waitFor(() =>
+        expect(invokeMock).toHaveBeenCalledWith("day_activity_report", {
+          request: expect.objectContaining({ day: DAY, period }),
+        }),
+      );
+    }
+    expect(screen.getByText(/Coverage differs/)).toBeInTheDocument();
+    expect(screen.getByText(/20% basic/)).toBeInTheDocument();
+    expect(screen.getAllByText(/10m from Trace · 70% combined/).length).toBeGreaterThan(0);
+  });
+  it("does not infer attendance and clears the calendar", async () => {
+    await open("Calendar");
+    fireEvent.click(await screen.findByRole("button", { name: "Use system calendar" }));
+    expect(await screen.findByText("Design")).toBeInTheDocument();
+    expect(screen.getByText(/Planned only/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect calendar" }));
+    await waitFor(() => expect(screen.queryByText("Design")).toBeNull());
+    expect(screen.getByText(/Calendar disconnected/)).toBeInTheDocument();
+  });
+  it("keeps pending and explicit abstention outside the paired sample", async () => {
+    await open("Review sample");
+    expect(await screen.findByText(/16 of 20 correct/)).toBeInTheDocument();
+    expect(screen.getByText(/5 pending/)).toBeInTheDocument();
+    expect(screen.getByText(/15 of 20 previously/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Abstain" }));
+    expect(await screen.findByText(/4 pending/)).toHaveTextContent("1 abstained");
+    expect(screen.getByText(/16 of 20 correct/)).toBeInTheDocument();
+  });
+  it("retention stage5 separates a completion from a later reopening in project history", async () => {
+    await open("Projects");
+    const select = await screen.findByLabelText("Period");
+    const fact = {
+      kind: "completed",
+      reference: "event-1",
+      startMs,
+      endMs,
+      certainty: "observed",
+      originExpired: false,
+    };
+    invokeMock.mockResolvedValueOnce({
+      ...report,
+      history: [
+        {
+          project: "local-digest",
+          name: null,
+          humanMs: 0,
+          executionMs: 120000,
+          delivery: "unavailable",
+          facts: [
+            fact,
+            {
+              ...fact,
+              reference: "event-2",
+              kind: "reopened",
+              startMs: startMs + 86400000,
+              endMs: endMs + 86400000,
+              originExpired: true,
+            },
+          ],
+        },
+      ],
+    });
+    fireEvent.change(select, { target: { value: "week" } });
+    const history = await screen.findByRole("region", { name: "Project history" });
+    expect(history).toHaveTextContent(/Execution completed.*Reopened/);
+    expect(history).toHaveTextContent("Source expired");
+    expect(history).toHaveTextContent("Delivery unavailable");
+    expect(history).not.toHaveTextContent("local-digest");
+  });
+  it("shows project time and leaves unsupported execution unavailable", async () => {
+    await open("Projects");
+    expect(await screen.findByText(/Human interaction/)).toBeInTheDocument();
+    expect(screen.getByText(/Execution unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/hours saved|ranking/i)).toBeNull();
+  });
+  it("explains which reports remain local without a provider", async () => {
+    await open("Focus and goals");
+    expect(
+      await screen.findByText(/Goals, time totals and sample reviews work offline/),
+    ).toBeInTheDocument();
+  });
+  it.each([
+    ["revoked", "Calendar access was revoked."],
+    ["denied", "Calendar access is not authorized."],
+    ["unavailable", "Calendar unavailable on this device."],
+  ])("clears a previous title on %s", async (state, text) => {
+    await open("Calendar");
+    const button = await screen.findByRole("button", { name: "Use system calendar" });
+    fireEvent.click(button);
+    expect(await screen.findByText("Design")).toBeInTheDocument();
+    invokeMock.mockResolvedValueOnce({ state, events: [], accounts: [] });
+    fireEvent.click(button);
+    expect(await screen.findByText((s) => s.includes(text))).toBeInTheDocument();
+    expect(screen.queryByText("Design")).toBeNull();
+  });
+  it("reports failures, attempts and the validation denominator separately", async () => {
+    await open("Compare periods");
+    const select = await screen.findByLabelText("Period");
+    invokeMock.mockResolvedValueOnce({
+      ...report,
+      projects: [
+        {
+          ...report.projects[0],
+          sources: ["zeron"],
+          executionMs: 120000,
+          waitingMs: 60000,
+          attempts: 3,
+          failed: 1,
+          completed: 2,
+          delivered: 1,
+          interventions: 1,
+          blocked: 1,
+          reopened: 1,
+        },
+      ],
+    });
+    fireEvent.change(select, { target: { value: "week" } });
+    await waitFor(() => expect(select).toHaveValue("week"));
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    expect(await screen.findByText(/Attempts 3 · Failures 1/)).toBeInTheDocument();
+    expect(screen.getByText(/Confirmed deliveries 1 of 2 completed items/)).toBeInTheDocument();
+  });
+  it("allows retry after losing access during a comparison", async () => {
+    await open("Compare periods");
+    const select = await screen.findByLabelText("Period");
+    invokeMock.mockRejectedValueOnce(new Error("unavailable"));
+    fireEvent.change(select, { target: { value: "year" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the report");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByLabelText("Period")).toBeInTheDocument();
+  });
+  it("does not report zero focus for an hour without coverage", async () => {
+    await open("Focus and goals");
+    const toggle = await screen.findByText("Estimated focus by hour");
+    fireEvent.click(toggle);
+    expect(await screen.findByText("No recorded coverage")).toBeInTheDocument();
+    expect(screen.getAllByRole("meter")).toHaveLength(1);
   });
 });

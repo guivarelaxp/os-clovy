@@ -1,3 +1,4 @@
+import { ActivityRules, type EditorProps } from "./ActivityRules";
 import { useEffect, useRef, useState } from "react";
 import { IconCrossSmall } from "central-icons/IconCrossSmall";
 import { IconGlobe } from "central-icons/IconGlobe";
@@ -6,6 +7,7 @@ import { useLocale, useT } from "../../i18n";
 import {
   activityTimelineSession,
   type TimelineSessionDetailDto,
+  type TimelineSessionDto,
 } from "../../lib/activity-timeline";
 import { useScrollFade } from "../../lib/use-scroll-fade";
 import {
@@ -16,21 +18,32 @@ import {
 } from "./timeline-utils";
 
 type TimelineSessionDetailProps = {
+  editor?: EditorProps;
   sessionId: number;
+  selected?: TimelineSessionDto;
   onClose: () => void;
 };
 
-export function TimelineSessionDetail({ sessionId, onClose }: TimelineSessionDetailProps) {
+export function TimelineSessionDetail({
+  editor,
+  sessionId,
+  selected,
+  onClose,
+}: TimelineSessionDetailProps) {
   const t = useT();
   const locale = useLocale();
   const [detail, setDetail] = useState<TimelineSessionDetailDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollFade = useScrollFade(contentRef);
 
   useEffect(() => {
+    const previous = document.activeElement;
+    closeRef.current?.focus();
     let active = true;
+    setDetail(null);
     setLoading(true);
     setError(null);
 
@@ -52,10 +65,19 @@ export function TimelineSessionDetail({ sessionId, onClose }: TimelineSessionDet
 
     return () => {
       active = false;
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, [sessionId]);
 
-  const session = detail?.session;
+  const session =
+    detail && selected?.id === detail.session.id
+      ? {
+          ...detail.session,
+          startedAt: selected.startedAt,
+          endedAt: selected.endedAt,
+          durationMs: selected.durationMs,
+        }
+      : detail?.session;
   const categoryColor = session
     ? (CATEGORY_COLOR_VARS[session.category] ?? "var(--brand)")
     : "var(--brand)";
@@ -101,6 +123,7 @@ export function TimelineSessionDetail({ sessionId, onClose }: TimelineSessionDet
         </div>
         <button
           type="button"
+          ref={closeRef}
           className="timeline-detail-close-btn"
           onClick={onClose}
           aria-label={t("activity.detail.close")}
@@ -124,6 +147,15 @@ export function TimelineSessionDetail({ sessionId, onClose }: TimelineSessionDet
           </div>
         ) : detail ? (
           <>
+            <div className="timeline-origin">
+              <span>{t("activity.report.local")}</span>
+              <span>
+                {t("activity.report.confidence")} · {Math.round(detail.session.confidence * 100)}%
+              </span>
+            </div>
+            {session && editor && selected ? (
+              <ActivityRules editor={editor} session={session} detail={detail} />
+            ) : null}
             {/* Windows List */}
             <section className="timeline-detail-section">
               <h4 className="timeline-detail-section-title">{t("activity.detail.windows")}</h4>

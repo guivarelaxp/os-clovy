@@ -46,7 +46,7 @@ async fn routine_read_catalog_obeys_each_context_toolset_and_rechecks_revocation
         ..ToolCtx::unbound(&data)
     };
     let expected = names(&ctx);
-    assert_eq!(expected.len(), 15);
+    assert_eq!(expected.len(), 24);
     assert!(ReadTools.catalog(&ctx).await.is_empty());
     set_toolsets(&data, &["web", "file"]).await;
     assert!(ReadTools.catalog(&ctx).await.is_empty());
@@ -94,7 +94,7 @@ async fn routine_read_dispatch_denies_before_arguments_or_data_and_after_revocat
     for after_catalog in [false, true] {
         if after_catalog {
             set_toolsets(&data, &["context_engine"]).await;
-            assert_eq!(ReadTools.catalog(&ctx).await.len(), 15);
+            assert_eq!(ReadTools.catalog(&ctx).await.len(), 24);
             set_toolsets(&data, &[]).await;
         }
         for name in &tools {
@@ -115,7 +115,7 @@ async fn deleted_routine_loses_read_catalog_and_dispatch_before_arguments() {
         binding: Some(&binding),
         ..ToolCtx::unbound(&data)
     };
-    assert_eq!(ReadTools.catalog(&ctx).await.len(), 15);
+    assert_eq!(ReadTools.catalog(&ctx).await.len(), 24);
     query("DELETE FROM routines WHERE id = 'read-routine'")
         .execute(&data.notes)
         .await
@@ -209,4 +209,95 @@ async fn routine_read_policy_preserves_unbound_and_attended_chat_reads() {
             "note-roadmap"
         );
     }
+}
+
+#[tokio::test]
+async fn activity_stage6_month_requires_current_routine_grant() {
+    use crate::mcp_server::tests::{month_fixture, month_range, REPORT_TOOLS};
+    let (mut routine, turn) = fixture().await;
+    let (_root, month) = month_fixture().await;
+    routine.activity = month.activity;
+    {
+        query("DELETE FROM dictation_history")
+            .execute(&routine.notes)
+            .await
+            .unwrap();
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as::query_as("SELECT id,created_at,profile FROM dictation_history")
+                .fetch_all(&month.notes)
+                .await
+                .unwrap();
+        for (id, at, profile) in rows {
+            query("INSERT INTO dictation_history(id,text,language,provider,created_at,profile) VALUES(?,'private','en','test',?,?)").bind(id).bind(at).bind(profile).execute(&routine.notes).await.unwrap();
+        }
+    }
+    routine.now = month.now;
+    let ctx = ToolCtx {
+        binding: Some(&turn),
+        ..ToolCtx::unbound(&routine)
+    };
+    set_toolsets(&routine, &["context_engine"]).await;
+    let report = call(&ctx, "get_activity_report", &month_range())
+        .await
+        .unwrap();
+    assert_eq!(report["coverage"]["recordedDays"], 8);
+    assert_eq!(report["coverage"]["partialDays"], 2);
+    assert_eq!(report["sources"]["dictations"]["recordedDays"], 7);
+    assert_eq!(report["totals"]["foregroundMs"], 2_198_000);
+    let mut args = month_range();
+    args["cursor"] = report["nextCursor"].clone();
+    set_toolsets(&routine, &[]).await;
+    for name in REPORT_TOOLS {
+        let error = call(&ctx, name, &args).await.unwrap_err();
+        assert_eq!(error.code, "routine_tool_not_enabled");
+    }
+}
+
+#[tokio::test]
+async fn activity_stage6_linked_results_wait_approval_repetition_and_revocation() {
+    use crate::activity::sources::Source;
+    use crate::mcp_server::tests::{month_fixture, month_range};
+    let (_dir, mut host) = month_fixture().await;
+    crate::mcp_server::tests::link_test_source(&mut host);
+    let ctx = ToolCtx::unbound(&host);
+    let value = call(&ctx, "get_agent_productivity", &month_range())
+        .await
+        .unwrap();
+    let agent = &value["agents"][0];
+    assert_eq!(agent["executionMs"], 300);
+    assert_eq!(agent["waitingMs"], 100);
+    assert_eq!(agent["approvals"], 1);
+    assert_eq!(agent["interventions"], 1);
+    assert_eq!(agent["completed"], 1);
+    assert_eq!(agent["delivered"], 0);
+    assert_eq!(agent["attempts"], 2);
+    let rework = call(&ctx, "get_rework_analysis", &month_range())
+        .await
+        .unwrap();
+    assert_eq!(rework["reopened"], 1);
+    assert_eq!(rework["repetitions"], 1);
+    assert!(!rework.to_string().contains("private-task"));
+    let history = call(&ctx, "get_project_history", &month_range())
+        .await
+        .unwrap();
+    let fact = history["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "reopened")
+        .unwrap();
+    let mut args = month_range();
+    args["reference"] = fact["reference"].clone();
+    let available = call(&ctx, "get_activity_evidence", &args).await.unwrap();
+    assert_eq!(available["evidence"]["kind"], "reopened");
+    let ActivityAccess::Linked { scope, .. } = &mut host.activity else {
+        unreachable!()
+    };
+    scope.disable(Source::Zeron);
+    assert_eq!(
+        call(&ToolCtx::unbound(&host), "get_activity_evidence", &args)
+            .await
+            .unwrap(),
+        json!({"state":"unavailable"})
+    );
 }

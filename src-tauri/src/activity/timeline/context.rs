@@ -194,6 +194,119 @@ pub fn frame_context(
     })
 }
 
+use std::path::{Component, Path, PathBuf};
+
+pub(crate) fn overview_label(title: String) -> String {
+    let trimmed = title.trim();
+    if let Some(url) = committed_url(trimmed, false) {
+        return url;
+    }
+    if trimmed.starts_with('/')
+        || trimmed.contains(":/")
+        || trimmed.contains(":\\")
+        || trimmed.contains(" /")
+        || trimmed.starts_with("~/")
+    {
+        return trimmed
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+    }
+    title
+}
+
+// On macOS, reject links in every component at the kernel boundary,
+// including an ancestor replaced after approval. O_EVTONLY permits metadata
+// inspection without reading file contents.
+#[cfg(target_os = "macos")]
+fn marker_metadata(path: &Path) -> Option<std::fs::Metadata> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_EVTONLY | libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?
+        .metadata()
+        .ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn marker_metadata(path: &Path) -> Option<std::fs::Metadata> {
+    let meta = path.symlink_metadata().ok()?;
+    if meta.is_symlink() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    Some(meta)
+}
+
+/// Inspect only ancestors of an explicitly supplied document. Never enumerate
+/// directories, follow a symlink component, or probe above the chosen folder.
+pub(crate) fn project_root(path: &Path, grants: &[PathBuf]) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|p| matches!(p, Component::ParentDir)) {
+        return None;
+    }
+    let grant = grants
+        .iter()
+        .filter(|p| path.starts_with(p))
+        .max_by_key(|p| p.components().count())?;
+    let mut here = grant.clone();
+    if !marker_metadata(&here)?.is_dir() {
+        return None;
+    }
+    for c in path.strip_prefix(grant).ok()?.components() {
+        if !matches!(c, Component::Normal(_)) {
+            return None;
+        }
+        here.push(c);
+        marker_metadata(&here)?;
+    }
+    if !marker_metadata(&here)?.is_file() {
+        return None;
+    }
+    for root in here
+        .parent()?
+        .ancestors()
+        .take_while(|p| p.starts_with(grant))
+    {
+        for marker in [
+            ".git",
+            "Cargo.toml",
+            "Package.swift",
+            "package.json",
+            "pyproject.toml",
+            ".obsidian",
+        ] {
+            if let Some(meta) = marker_metadata(&root.join(marker)) {
+                if !meta.is_symlink()
+                    && match marker {
+                        ".git" => meta.is_dir() || meta.is_file(),
+                        ".obsidian" => meta.is_dir(),
+                        _ => meta.is_file(),
+                    }
+                {
+                    return Some(root.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn committed_url(raw: &str, editing: bool) -> Option<String> {
+    if editing {
+        return None;
+    }
+    crate::activity::filter::clean_link(raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +412,56 @@ mod tests {
         assert_eq!(
             frame_context("Slack", None, Some("general - Acme"), None),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod objective_tests {
+    use super::*;
+    #[test]
+    fn objectives_closest_marker_homonyms_missing_and_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let a = parent.join("a/twin");
+        let b = parent.join("b/twin");
+        let grants = vec![parent.join("a"), parent.join("b")];
+        for root in [&a, &b] {
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            std::fs::write(root.join("demo.rs"), "").unwrap();
+        }
+        std::fs::write(parent.join("a/Cargo.toml"), "").unwrap();
+        assert_eq!(project_root(&a.join("demo.rs"), &grants), Some(a.clone()));
+        assert_eq!(project_root(&b.join("demo.rs"), &grants), Some(b.clone()));
+        assert!(project_root(&a.join("absent.rs"), &grants).is_none());
+        assert!(project_root(&a.join("demo.rs"), &grants[1..]).is_none());
+        // Joining onto a verbatim Windows path resolves ".." before the
+        // guard can inspect it. Keep the original spelling for this case.
+        let mut raw = a.as_os_str().to_owned();
+        raw.push(if cfg!(windows) {
+            r"\..\..\b\twin\demo.rs"
+        } else {
+            "/../../b/twin/demo.rs"
+        });
+        let raw = Path::new(&raw);
+        assert!(raw.components().any(|c| c == Component::ParentDir));
+        assert!(project_root(raw, &grants).is_none());
+        #[cfg(windows)]
+        {
+            let resolved = a.join("../../b/twin/demo.rs");
+            assert_eq!(resolved, b.join("demo.rs"));
+            assert_eq!(project_root(&resolved, &grants), Some(b.clone()));
+            assert!(project_root(&resolved, &grants[..1]).is_none());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&b, a.join("escape")).unwrap();
+            assert!(project_root(&a.join("escape/demo.rs"), &grants[..1]).is_none());
+        }
+        assert!(committed_url("https://demo.invalid/edit?q=1", true).is_none());
+        assert_eq!(
+            committed_url("https://example:demo@demo.invalid/edit?q=1#x", false).as_deref(),
+            Some("https://demo.invalid/edit")
         );
     }
 }

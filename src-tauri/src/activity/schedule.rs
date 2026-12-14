@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::platform::{ActivityPermission, PermissionSnapshot};
-use super::settings::ActivitySettings;
+use super::settings::{ActivitySettings, CaptureLevel};
 use super::store::PauseReason;
 
 pub const TICK: Duration = Duration::from_secs(2);
@@ -42,6 +42,7 @@ pub fn plan_tick(tick: u64, settings: &ActivitySettings) -> TickPlan {
 pub enum CaptureState {
     Off,
     Active,
+    Locked,
     Paused { reason: PauseReason },
     NeedsPermissions { missing: Vec<ActivityPermission> },
     KeyMissing,
@@ -88,24 +89,43 @@ pub fn missing_required(permissions: &PermissionSnapshot) -> Vec<ActivityPermiss
     missing
 }
 
-/// Precedence: off, storage problems, missing permissions, then pause
-/// reasons from the most to the least deliberate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureDecision {
+    Allowed(CaptureLevel),
+    Missing(Vec<ActivityPermission>),
+    Excluded,
+}
+
+/// Explicit consent is required to relax the legacy all-or-nothing gate.
+pub fn resolve_level(
+    settings: &ActivitySettings,
+    permissions: &PermissionSnapshot,
+    eligible: bool,
+) -> CaptureDecision {
+    if !settings.enabled || !eligible {
+        return CaptureDecision::Excluded;
+    }
+    let missing = missing_required(permissions);
+    if !missing.is_empty() && !settings.allow_continuity {
+        return CaptureDecision::Missing(missing);
+    }
+    let available = if !permissions.accessibility.is_granted() {
+        CaptureLevel::Basic
+    } else if !permissions.screen_recording.is_granted() {
+        CaptureLevel::Contextual
+    } else {
+        CaptureLevel::Intelligent
+    };
+    CaptureDecision::Allowed(settings.capture_level.min(available))
+}
+
 pub fn evaluate(inputs: &GateInputs) -> CaptureState {
+    evaluate_for(inputs, &ActivitySettings::default())
+}
+
+pub fn evaluate_for(inputs: &GateInputs, settings: &ActivitySettings) -> CaptureState {
     if !inputs.enabled {
         return CaptureState::Off;
-    }
-    match &inputs.store {
-        StoreStatus::Ready => {}
-        StoreStatus::KeyMissing => return CaptureState::KeyMissing,
-        StoreStatus::Failed(message) => {
-            return CaptureState::Error {
-                message: message.clone(),
-            }
-        }
-    }
-    let missing = missing_required(&inputs.permissions);
-    if !missing.is_empty() {
-        return CaptureState::NeedsPermissions { missing };
     }
     let reason = if inputs.manual_pause {
         PauseReason::Manual
@@ -116,6 +136,20 @@ pub fn evaluate(inputs: &GateInputs) -> CaptureState {
     } else if inputs.protected_video {
         PauseReason::ProtectedVideo
     } else {
+        match &inputs.store {
+            StoreStatus::KeyMissing => return CaptureState::KeyMissing,
+            StoreStatus::Failed(message) => {
+                return CaptureState::Error {
+                    message: message.clone(),
+                }
+            }
+            StoreStatus::Ready => {}
+        }
+        if let CaptureDecision::Missing(missing) =
+            resolve_level(settings, &inputs.permissions, true)
+        {
+            return CaptureState::NeedsPermissions { missing };
+        }
         return CaptureState::Active;
     };
     CaptureState::Paused { reason }

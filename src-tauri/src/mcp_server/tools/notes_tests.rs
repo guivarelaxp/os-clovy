@@ -448,7 +448,8 @@ async fn dictation_pages_round_trip_and_enforce_retention_and_partition() {
         .execute(&pool)
         .await
         .unwrap();
-    let data = data(pool, ActivityAccess::Off);
+    let mut data = data(pool, ActivityAccess::Off);
+    data.now = chrono::Utc::now();
     let ctx = ToolCtx {
         binding: Some(&binding),
         ..ToolCtx::unbound(&data)
@@ -556,4 +557,98 @@ async fn routine_dictation_dispatch_checks_permission_and_rechecks_after_revocat
         .await
         .iter()
         .any(|tool| tool["name"] == "get_dictation"));
+}
+
+#[tokio::test]
+async fn retention_stage5_dictation_pages_search_and_summary_follow_profile_floor() {
+    use crate::db::repositories::Repositories;
+    use chrono::Duration;
+    let mut data = data(notes_pool().await, ActivityAccess::Off);
+    let start = data.now;
+    let repos = Repositories::new(data.notes.clone());
+    query("UPDATE dictation_history SET created_at=? WHERE id='dictation-2'")
+        .bind((start - Duration::days(9)).to_rfc3339())
+        .execute(&data.notes)
+        .await
+        .unwrap();
+    let preview = repos
+        .dictation_retention("default", start, Some(90), None)
+        .await
+        .unwrap();
+    assert!(repos
+        .dictation_retention("work", start, Some(90), Some(&preview.token))
+        .await
+        .is_err());
+    repos
+        .dictation_retention("default", start, Some(90), Some(&preview.token))
+        .await
+        .unwrap();
+    query("UPDATE dictation_history SET created_at=?,text=? WHERE id!='dictation-2'")
+        .bind(start.to_rfc3339())
+        .bind("sample".repeat(10000))
+        .execute(&data.notes)
+        .await
+        .unwrap();
+    data.now = start + Duration::days(8);
+    let broker = TestBroker::new([]).await;
+    let binding = broker.turn(CliKind::Codex, true).await;
+    insert_bound_turn(&data.notes, &binding).await;
+    let ctx = ToolCtx {
+        binding: Some(&binding),
+        ..ToolCtx::unbound(&data)
+    };
+    let list = call(&ctx, "list_dictations", &json!({"query":"sample"}))
+        .await
+        .unwrap();
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["retentionDays"], 90);
+    assert!(list["availableFrom"].is_string());
+    let first = call(&ctx, "get_dictation", &json!({"id":"dictation-1"}))
+        .await
+        .unwrap();
+    assert!(first["nextTextOffset"].is_number());
+    assert!(call(&ctx, "get_dictation", &json!({"id":"dictation-2"}))
+        .await
+        .is_err());
+    let read = |profile| {
+        crate::day_intelligence::sources::dictations_between(
+            &data.notes,
+            profile,
+            start,
+            data.now,
+            &crate::day_intelligence::schedule::SystemZone,
+            data.now,
+        )
+    };
+    assert_eq!(read("default").await.len(), 1);
+    assert!(read("work").await.is_empty());
+    let preview = repos
+        .dictation_retention("default", data.now, Some(7), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.affected, 1);
+    assert_eq!(read("default").await.len(), 1);
+    repos
+        .dictation_retention("default", data.now, Some(7), Some(&preview.token))
+        .await
+        .unwrap();
+    assert!(call(
+        &ctx,
+        "get_dictation",
+        &json!({"id":"dictation-1","textOffset":first["nextTextOffset"]})
+    )
+    .await
+    .is_err());
+    assert_eq!(
+        call(&ctx, "list_dictations", &json!({"query":"sample"}))
+            .await
+            .unwrap()["count"],
+        0
+    );
+    assert!(read("default").await.is_empty());
+    let count: i64 = sqlx::query_scalar::query_scalar("SELECT count(*) FROM dictation_history")
+        .fetch_one(&data.notes)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
 }

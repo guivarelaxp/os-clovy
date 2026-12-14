@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useClovyDataChanged } from "../../lib/clovy-data-events";
 import { onActivityTimelineUpdated } from "../../lib/activity-timeline";
 import {
   type DayIntelligenceDto,
@@ -40,7 +41,8 @@ export function useDayIntelligence(day: string): DayIntelligenceState {
   const latest = useRef(0);
   const currentDay = useRef(day);
   currentDay.current = day;
-  const loadCurrent = useRef<() => void>(() => {});
+  const loadCurrent = useRef<(privacy?: boolean) => void>(() => {});
+  useClovyDataChanged("dictations", (change) => loadCurrent.current(change.deleted));
 
   useEffect(() => {
     let active = true;
@@ -66,13 +68,17 @@ export function useDayIntelligence(day: string): DayIntelligenceState {
         }
       }
     };
-    loadCurrent.current = () => void load();
+    loadCurrent.current = (privacy) => {
+      if (!active) return;
+      if (privacy) setState({ day, data: null, loaded: false, error: null });
+      void load();
+    };
     void load();
     const cleanups: (() => void)[] = [];
     void onDayIntelligenceUpdated((payload) => {
       if (payload.day === day) void load();
     }).then((unlisten) => (active ? cleanups.push(unlisten) : unlisten()));
-    void onActivityTimelineUpdated(() => void load()).then((unlisten) =>
+    void onActivityTimelineUpdated((privacy) => loadCurrent.current(privacy)).then((unlisten) =>
       active ? cleanups.push(unlisten) : unlisten(),
     );
     return () => {

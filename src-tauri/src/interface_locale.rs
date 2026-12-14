@@ -253,6 +253,7 @@ impl MenuStrings {
         let detail = match state {
             CaptureState::Off => self.pick("off", "desligada"),
             CaptureState::Active => self.pick("on", "ativa"),
+            CaptureState::Locked => self.pick("locked", "bloqueada"),
             CaptureState::Paused { reason } => match reason {
                 PauseReason::Manual => self.pick("paused", "pausada"),
                 PauseReason::WorkHours => {
@@ -269,13 +270,92 @@ impl MenuStrings {
                 self.pick("needs permissions", "precisa de permissões")
             }
             CaptureState::KeyMissing => self.pick("database key missing", "chave do banco ausente"),
-            CaptureState::Error { .. } => self.pick("unavailable", "indisponível"),
+            CaptureState::Error { message } if message == "stalled" => {
+                self.pick("no cycle for 60 seconds", "sem ciclo há 60 segundos")
+            }
+            CaptureState::Error { message } if message == "key" => {
+                self.pick("key unavailable", "chave indisponível")
+            }
+            CaptureState::Error { .. } => {
+                self.pick("storage unavailable", "armazenamento indisponível")
+            }
         };
         match self.locale {
             UiLocale::En => format!("Activity capture: {detail}"),
             UiLocale::PtBr => format!("Captura de atividade: {detail}"),
         }
     }
+    pub fn capture_detail(&self, health: &crate::activity::health::Snapshot) -> String {
+        use crate::activity::settings::CaptureLevel;
+        let level = match health.effective_level {
+            Some(CaptureLevel::Basic) => self.pick("Basic", "Básica"),
+            Some(CaptureLevel::Contextual) => "Contextual",
+            Some(CaptureLevel::Intelligent) => self.pick("Intelligent", "Inteligente"),
+            None => "",
+        };
+        let reason = match health.reason {
+            "degraded" => self.pick("Check permissions", "Verifique as permissões"),
+            "excluded" => self.pick("Excluded window", "Janela excluída"),
+            "unavailable" => self.pick("No verified window", "Janela não verificada"),
+            _ => "",
+        };
+        let quality = if health.reduced_quality {
+            self.pick(
+                "Some switches may be missing",
+                "Algumas trocas podem estar ausentes",
+            )
+        } else {
+            ""
+        };
+        [level, reason, quality]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+    pub fn capture_coverage(&self, health: &crate::activity::health::Snapshot) -> String {
+        let Some(c) = &health.coverage else {
+            return self
+                .pick("Coverage unavailable", "Cobertura indisponível")
+                .into();
+        };
+        if c.eligible_ms == 0 {
+            return self
+                .pick("No eligible time today", "Sem tempo elegível hoje")
+                .into();
+        }
+        let percent = |ms| ms * 100 / c.eligible_ms;
+        format!(
+            "{} {}% · Contextual {}% · {} {}%",
+            self.pick("Today · Basic", "Hoje · Básica"),
+            percent(c.basic_ms),
+            percent(c.contextual_ms),
+            self.pick("Content", "Conteúdo"),
+            percent(c.content_ms)
+        )
+    }
+    pub fn capture_stored(&self, health: &crate::activity::health::Snapshot) -> String {
+        let Some(at) = health
+            .last_stored_at
+            .as_deref()
+            .and_then(crate::activity::store::parse_time)
+        else {
+            return self.pick("No saved activity", "Sem atividade salva").into();
+        };
+        format!(
+            "{} {}",
+            self.pick("Last saved", "Último registro"),
+            at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+        )
+    }
+    pub fn capture_settings(&self) -> &'static str {
+        self.pick("Activity settings…", "Ajustes de atividade…")
+    }
+
+    pub fn pause_quarter_hour(&self) -> &'static str {
+        self.pick("Pause for 15 minutes", "Pausar por 15 minutos")
+    }
+
     pub fn pause_capture(&self) -> &'static str {
         self.pick("Pause capture", "Pausar captura")
     }
@@ -305,6 +385,19 @@ pub enum PredefinedLabel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precision_activity_tray_names_a_stall_in_both_languages() {
+        let stalled = crate::activity::schedule::CaptureState::Error {
+            message: "stalled".into(),
+        };
+        assert!(strings(UiLocale::PtBr)
+            .activity_status(&stalled)
+            .contains("60 segundos"));
+        assert!(strings(UiLocale::En)
+            .activity_status(&stalled)
+            .contains("60 seconds"));
+    }
 
     #[test]
     fn parses_payloads_and_falls_back_to_english() {

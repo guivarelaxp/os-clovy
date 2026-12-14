@@ -18,9 +18,9 @@ use super::summary::{
     self, DayInput, DayPanelsDto, DaySummaryDto, HourFocusDto, HourReportDto, SummaryTrigger,
 };
 use super::workstreams::{self, WorkstreamDto};
-use crate::activity::settings::ActivitySettings;
+use crate::activity::settings::{ActivitySettings, Layer};
 use crate::activity::store::{ActivityStore, StoreError, TIMELINE_CONSUMER};
-use crate::activity::timeline::{self, db::TimelineSessionDto, stats::day_stats};
+use crate::activity::timeline::{self, db::TimelineSessionDto};
 use crate::interface_locale::UiLocale;
 use crate::llm::{GenerateOutput, GenerateRequest, LlmError};
 
@@ -88,13 +88,62 @@ pub enum HourOutcome {
     Empty,
 }
 
+pub(crate) fn policy(settings: &ActivitySettings, partition: &str) -> String {
+    let scope = serde_json::json!([
+        "installation-inputs-v2",
+        partition,
+        settings.evidence_generation,
+        settings.retention_floors,
+        settings.structured_retention,
+        settings.daily_retention,
+        settings.capture_level,
+        settings.capture_fields,
+        settings.ignored_apps,
+        settings.ignored_domains,
+        settings.coding_agents,
+        settings.retention_days,
+        settings.allow_continuity
+    ]);
+    crate::activity::attribution::opaque("day-policy", &scope.to_string())
+}
+
+// The provider can group its own estimates. Confirmed objectives (including
+// intentional sessions and local edits) must never become model context.
+async fn provider_streams(deps: &Deps<'_>, day: &str) -> Result<Vec<WorkstreamDto>, StoreError> {
+    if !db::history_matches(
+        deps.store,
+        day,
+        &policy(deps.settings, &deps.sources.partition()),
+    )
+    .await?
+    {
+        return Ok(vec![]);
+    }
+    let mut streams = db::workstreams_of_day(deps.store, day).await?;
+    let reports = db::hour_reports_of_day(deps.store, day).await?;
+    streams.retain(|stream| {
+        !stream.hours.iter().any(|h| {
+            reports.iter().any(|r| {
+                r.hour == h.hour
+                    && r.activities
+                        .iter()
+                        .any(|a| a.origin == hour::TimeOrigin::Observed && a.description == h.note)
+            })
+        })
+    });
+    Ok(streams)
+}
+
 async fn call(
     deps: &Deps<'_>,
     system: &str,
     prompt: String,
     schema: serde_json::Value,
 ) -> Result<GenerateOutput, PipelineError> {
-    Ok(deps
+    if !deps.sources.current(deps.settings) {
+        return Err(db::outdated().into());
+    }
+    let response = deps
         .generator
         .generate(GenerateRequest {
             system: Some(prompts::system_prompt(system, deps.locale)),
@@ -102,7 +151,11 @@ async fn call(
             schema: Some(schema),
             timeout: None,
         })
-        .await?)
+        .await?;
+    if !deps.sources.current(deps.settings) {
+        return Err(db::outdated().into());
+    }
+    Ok(response)
 }
 
 fn session_line(
@@ -143,10 +196,35 @@ fn resolve_dictation_apps(dictations: &mut [DictationNote], sessions: &[Timeline
 }
 
 /// Generates the report of one completed hour and stores it.
+async fn generation_inputs(
+    deps: &Deps<'_>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> (Vec<super::sources::MeetingNote>, Vec<DictationNote>) {
+    // Notes and dictations belonging to a profile are composed only at
+    // read time. A model could copy arbitrary excerpts into a shared fold.
+    if !deps.sources.partition().is_empty() {
+        return (vec![], vec![]);
+    }
+    (
+        deps.sources.meetings(from, to, deps.zone).await,
+        deps.sources.dictations(from, to, deps.zone).await,
+    )
+}
+
 pub async fn report_hour(
     deps: &Deps<'_>,
     window: &HourWindow,
 ) -> Result<HourOutcome, PipelineError> {
+    if window.start
+        < deps
+            .settings
+            .detail_floor(deps.now)
+            .max(deps.settings.floor(Layer::Daily, deps.now))
+    {
+        return Ok(HourOutcome::Empty);
+    }
+    let revision = deps.store.data_revision().await?;
     let view = timeline::timeline_view(
         deps.store,
         deps.settings,
@@ -159,7 +237,7 @@ pub async fn report_hour(
     if active_minutes == 0 {
         return Ok(HourOutcome::Empty);
     }
-    let active_seconds = view.stats.focused_ms / 1000;
+
     let mut texts = Vec::new();
     let mut lines = Vec::new();
     let ids: Vec<i64> = view.sessions.iter().map(|session| session.id).collect();
@@ -209,14 +287,7 @@ pub async fn report_hour(
             deps.zone,
         )
         .await;
-    let meetings = deps
-        .sources
-        .meetings(window.start, window.end, deps.zone)
-        .await;
-    let mut dictations = deps
-        .sources
-        .dictations(window.start, window.end, deps.zone)
-        .await;
+    let (meetings, mut dictations) = generation_inputs(deps, window.start, window.end).await;
     resolve_dictation_apps(&mut dictations, &view.sessions);
     let prompt = hour::prompt(&HourInput {
         label: &label,
@@ -227,6 +298,19 @@ pub async fn report_hour(
         dictations: &dictations,
         distilled: &distilled.body,
     });
+    let prior = if view.report.objectives.as_ref().is_some_and(|o| o.stale) {
+        vec![]
+    } else {
+        provider_streams(deps, &window.day).await?
+    };
+    let prompt = if prior.is_empty() {
+        prompt
+    } else {
+        format!(
+            "CURRENT WORKSTREAMS\n{}\n{prompt}",
+            workstreams::anchors(&prior)
+        )
+    };
     let output = call(
         deps,
         prompts::HOUR_REPORT,
@@ -239,7 +323,16 @@ pub async fn report_hour(
         .as_ref()
         .and_then(hour::parse_answer)
         .ok_or(PipelineError::Unusable("hour report without activities"))?;
-    let activities = hour::assemble(&answer, active_seconds, &lines);
+    let activities = hour::allocate(&view.report, &answer, &lines);
+    let mut metadata = serde_json::to_value(&distilled.stats).unwrap_or_default();
+    metadata["revision"] = revision.into();
+    metadata["policy"] = policy(deps.settings, &deps.sources.partition()).into();
+    metadata["placements"] = output
+        .json
+        .as_ref()
+        .and_then(|v| v.get("placements"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
     db::insert_hour_report(
         deps.store,
         &NewHourReport {
@@ -251,7 +344,7 @@ pub async fn report_hour(
             summary: answer.summary,
             activities,
             distilled: distilled.body,
-            distill_stats: serde_json::to_value(&distilled.stats).unwrap_or_default(),
+            distill_stats: metadata,
             locale: prompts::locale_tag(deps.locale).to_string(),
             provider: output.provider,
             generated_at: deps.now,
@@ -269,9 +362,28 @@ pub async fn fold_hour(
     report: &HourReportDto,
     give_up: bool,
 ) -> Result<bool, PipelineError> {
+    if crate::activity::store::parse_time(&report.started_at).map_or(true, |at| {
+        at < deps
+            .settings
+            .detail_floor(deps.now)
+            .max(deps.settings.floor(Layer::Daily, deps.now))
+    }) {
+        return Err(db::outdated().into());
+    }
     let day = &report.hour[..10];
-    let prior = db::workstreams_of_day(deps.store, day).await?;
-    let placements = if give_up {
+    if !db::history_matches(
+        deps.store,
+        day,
+        &policy(deps.settings, &deps.sources.partition()),
+    )
+    .await?
+    {
+        return Err(db::outdated().into());
+    }
+    let prior = provider_streams(deps, day).await?;
+    let placements = if let Some(stored) = db::hour_placements(deps.store, &report.hour).await? {
+        stored
+    } else if give_up {
         Vec::new()
     } else {
         let label = format!("{}:00", &report.hour[11..13]);
@@ -340,6 +452,22 @@ pub async fn catch_up_day(
             Ok(HourOutcome::Reported) => {
                 db::record_run(deps.store, &key, RunOutcome::Ok, None, deps.now).await?;
                 result.reported += 1;
+                // Materialize before the next hour so it sees updated anchors.
+                if let Some(report) = db::unfolded_reports(deps.store, &window.day)
+                    .await?
+                    .first()
+                    .filter(|r| r.hour == window.hour)
+                {
+                    if let Some(placements) = db::hour_placements(deps.store, &report.hour).await? {
+                        let prior = provider_streams(deps, &window.day).await?;
+                        let plan = workstreams::plan_fold(&prior, &report.activities, &placements);
+                        if db::apply_fold(deps.store, &window.day, &report.hour, &plan, deps.now)
+                            .await?
+                        {
+                            result.folded += 1;
+                        }
+                    }
+                }
             }
             Ok(HourOutcome::Empty) => {
                 db::record_run(deps.store, &key, RunOutcome::Empty, None, deps.now).await?;
@@ -557,6 +685,19 @@ pub async fn summarize_on_demand(
     deps: &Deps<'_>,
     day: NaiveDate,
 ) -> Result<SummaryRun, PipelineError> {
+    let key = day_key(day);
+    if !deps.sources.current(deps.settings) {
+        return Err(db::outdated().into());
+    }
+    if !db::history_matches(
+        deps.store,
+        &key,
+        &policy(deps.settings, &deps.sources.partition()),
+    )
+    .await?
+    {
+        db::invalidate_day(deps.store, &key).await?;
+    }
     let caught_up = catch_up_day(deps, day, true).await?;
     if caught_up.failed > 0 {
         return Ok(SummaryRun::Incomplete(Incomplete::Failed(caught_up.failed)));
@@ -617,6 +758,7 @@ pub async fn run_scheduled_summary(
 
 #[derive(Default)]
 struct DayMeasures {
+    measurement: super::trends::Measurement,
     stats: timeline::stats::TimelineStatsDto,
     hours: Vec<HourFocusDto>,
     sessions: Vec<TimelineSessionDto>,
@@ -633,15 +775,24 @@ async fn day_measures(
     let Some((from, to)) = schedule::day_bounds(zone, day) else {
         return Ok(Default::default());
     };
-    let view = timeline::timeline_view(deps_store, settings, from, to, now).await?;
+    let view = timeline::summary_view(deps_store, settings, from, to, now, Layer::Daily).await?;
     let hours = schedule::hours_of_day(zone, day)
         .into_iter()
         .map(|window| HourFocusDto {
-            focused_ms: day_stats(&view.sessions, &view.gaps, window.start, window.end).focused_ms,
+            focused_ms: view
+                .report
+                .owned
+                .iter()
+                .map(|&(_, a, b)| {
+                    (b.min(window.end.timestamp_millis()) - a.max(window.start.timestamp_millis()))
+                        .max(0)
+                })
+                .sum(),
             hour: window.hour,
         })
         .collect();
     Ok(DayMeasures {
+        measurement: (&view.report).into(),
         stats: view.stats,
         hours,
         sessions: view.sessions,
@@ -657,13 +808,29 @@ pub async fn generate_summary(
     let Some((from, to)) = schedule::day_bounds(deps.zone, day) else {
         return Ok(None);
     };
+    if from
+        < deps
+            .settings
+            .detail_floor(deps.now)
+            .max(deps.settings.floor(Layer::Daily, deps.now))
+    {
+        return Ok(None);
+    }
+    let revision = deps.store.data_revision().await?;
     let key = day_key(day);
     let DayMeasures {
-        stats, sessions, ..
+        stats,
+        sessions,
+        measurement,
+        ..
     } = day_measures(deps.store, deps.settings, deps.zone, day, deps.now).await?;
-    let workstreams = db::workstreams_of_day(deps.store, &key).await?;
+    let stamp = policy(deps.settings, &deps.sources.partition());
+    if measurement.stale || !db::history_matches(deps.store, &key, &stamp).await? {
+        return Err(db::outdated().into());
+    }
+    let workstreams = provider_streams(deps, &key).await?;
     let reports = db::hour_reports_of_day(deps.store, &key).await?;
-    let meetings = deps.sources.meetings(from, to, deps.zone).await;
+    let (meetings, mut dictations) = generation_inputs(deps, from, to).await;
     let blocks = deps
         .sources
         .coding_blocks(
@@ -677,7 +844,7 @@ pub async fn generate_summary(
     if reports.is_empty() && meetings.is_empty() && blocks.is_empty() {
         return Ok(None);
     }
-    let mut dictations = deps.sources.dictations(from, to, deps.zone).await;
+
     resolve_dictation_apps(&mut dictations, &sessions);
     let prompt = summary::prompt(&DayInput {
         day: &key,
@@ -712,7 +879,7 @@ pub async fn generate_summary(
         trigger,
         generated_at: crate::activity::store::timestamp(deps.now),
     };
-    db::save_summary(deps.store, &dto).await?;
+    db::save_current_summary(deps.store, &dto, Some(&stamp), Some(revision)).await?;
     Ok(Some(dto))
 }
 
@@ -764,7 +931,12 @@ pub async fn day_view(
     StoreError,
 > {
     let key = day_key(day);
-    let DayMeasures { stats, hours, .. } = day_measures(
+    let DayMeasures {
+        stats,
+        hours,
+        measurement,
+        ..
+    } = day_measures(
         context.store,
         context.settings,
         context.zone,
@@ -772,10 +944,32 @@ pub async fn day_view(
         context.now,
     )
     .await?;
-    let workstreams = db::workstreams_of_day(context.store, &key).await?;
-    let reports = db::hour_reports_of_day(context.store, &key).await?;
-    let (meetings, blocks) = match schedule::day_bounds(context.zone, day) {
-        Some((from, to)) => (
+    let mut measurement = measurement;
+    let revision = measurement.revision;
+    let bounds = schedule::day_bounds(context.zone, day);
+    let floor = context
+        .settings
+        .detail_floor(context.now)
+        .max(context.settings.floor(Layer::Daily, context.now));
+    measurement.stale |= bounds.map_or(true, |(a, _)| a < floor)
+        || !db::history_matches(
+            context.store,
+            &key,
+            &policy(context.settings, &context.sources.partition()),
+        )
+        .await?;
+    let workstreams = if measurement.stale {
+        vec![]
+    } else {
+        db::workstreams_of_day(context.store, &key).await?
+    };
+    let reports = if measurement.stale {
+        vec![]
+    } else {
+        db::hour_reports_of_day(context.store, &key).await?
+    };
+    let (meetings, blocks, dictations) = match bounds {
+        Some((from, to)) if from >= floor => (
             context.sources.meetings(from, to, context.zone).await,
             context
                 .sources
@@ -787,21 +981,180 @@ pub async fn day_view(
                     context.zone,
                 )
                 .await,
+            context
+                .sources
+                .dictations(from, to, context.zone)
+                .await
+                .len(),
         ),
-        None => (Vec::new(), Vec::new()),
+        _ => (Vec::new(), Vec::new(), 0),
     };
-    let panels = summary::panels(&stats, hours, &workstreams, &meetings, &blocks);
-    let stored = db::summary_of_day(context.store, &key).await?;
+    let mut panels = summary::panels(&stats, hours, &workstreams, &meetings, &blocks);
+    panels.measurement = measurement;
+    panels.dictation_count = dictations;
+    let stored = if panels.measurement.stale {
+        None
+    } else {
+        db::summary_of_day(context.store, &key).await?
+    };
+    if context.store.data_revision().await? != revision
+        || !context.sources.current(context.settings)
+        || (!panels.measurement.stale
+            && !db::history_matches(
+                context.store,
+                &key,
+                &policy(context.settings, &context.sources.partition()),
+            )
+            .await?)
+    {
+        return Err(db::outdated());
+    }
     Ok((stored, workstreams, reports, panels))
 }
 
-/// Retention for the day intelligence tables (same period as capture).
+/// Generated text requires both a live source and a retained day.
 pub async fn prune(
     store: &ActivityStore,
     settings: &ActivitySettings,
     zone: &dyn LocalZone,
     now: DateTime<Utc>,
 ) -> Result<u64, StoreError> {
-    let cutoff = now - Duration::days(i64::from(settings.retention_days));
+    let cutoff = settings
+        .detail_floor(now)
+        .max(settings.floor(Layer::Daily, now));
     db::prune(store, &day_key(schedule::local_day(zone, cutoff))).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Insights {
+    measurement: super::trends::Measurement,
+    trends: super::trends::Trends,
+    comparison: super::trends::Comparison,
+    projects: Vec<summary::Project>,
+    history: Vec<super::history::ProjectHistory>,
+    monthly: Option<super::trends::Measurement>,
+    calibration: db::Calibration,
+    unavailable: Vec<crate::activity::sources::Source>,
+}
+
+pub(crate) struct ReportContext<'a> {
+    pub store: &'a ActivityStore,
+    pub settings: &'a ActivitySettings,
+    pub profile: &'a str,
+    pub now: DateTime<Utc>,
+    pub zone: &'a dyn LocalZone,
+    pub meetings: &'a [(DateTime<Utc>, DateTime<Utc>)],
+}
+impl ReportContext<'_> {
+    pub async fn read(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<timeline::stats::ActivityReport, StoreError> {
+        Ok(timeline::timeline_with_meetings(
+            self.store,
+            self.settings,
+            from,
+            to,
+            self.now,
+            self.meetings,
+        )
+        .await?
+        .report)
+    }
+    async fn window(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        goals: &[super::trends::Goal],
+    ) -> Result<super::trends::Window, StoreError> {
+        let view = self.read(from, to).await?;
+        Ok(super::trends::Window {
+            start_ms: from.timestamp_millis(),
+            end_ms: to.timestamp_millis(),
+            measurement: (&view).into(),
+            focus_ms: super::trends::measure(&view, goals.to_vec(), &[]).focus_ms,
+        })
+    }
+    pub async fn insights(
+        &self,
+        day: NaiveDate,
+        period: super::trends::Period,
+        update: Option<db::Update>,
+        valid: impl Fn() -> bool,
+    ) -> Result<Insights, StoreError> {
+        use super::trends::{self, Comparison, Window};
+        let [previous, start, end] =
+            trends::ranges(period, day, self.zone).ok_or_else(db::outdated)?;
+        let (from, to) = schedule::day_bounds(self.zone, day).ok_or_else(db::outdated)?;
+        let day_key = day_key(day);
+        let view = self.read(from, to).await?;
+        let objectives = view.objectives.as_ref().ok_or_else(db::outdated)?;
+        let owner = crate::activity::attribution::opaque("review-profile", self.profile);
+        if let Some(change) = update {
+            db::update(self.store, &owner, &day_key, objectives, change, &valid).await?;
+        }
+        let goals = db::goals(self.store, &owner).await?;
+        let trends = trends::measure(
+            &view,
+            goals.clone(),
+            &schedule::hours_of_day(self.zone, day),
+        );
+        let past = self.window(previous, start, &goals).await?;
+        let period_view = if start == from && end == to {
+            view.clone()
+        } else {
+            self.read(start, end).await?
+        };
+        let current = Window {
+            start_ms: start.timestamp_millis(),
+            end_ms: end.timestamp_millis(),
+            measurement: (&period_view).into(),
+            focus_ms: trends::measure(&period_view, goals.clone(), &[]).focus_ms,
+        };
+        let monthly = if matches!(period, super::trends::Period::Month) {
+            let layer = timeline::summary_view(
+                self.store,
+                self.settings,
+                start,
+                end,
+                self.now,
+                Layer::Monthly,
+            )
+            .await?;
+            Some((&layer.report).into())
+        } else {
+            None
+        };
+        let comparison = Comparison::new(past, current);
+        // No external adapter currently supplies stable live run/item bindings.
+        // Never derive execution from a window title or a coding block's extent.
+        let scope = crate::activity::sources::Scope::new(self.profile);
+        let projects = summary::projects(&period_view, &scope);
+        let history = super::history::Window {
+            store: self.store,
+            settings: self.settings,
+            scope: &scope,
+            from: start,
+            to: end,
+            now: self.now,
+        }
+        .read(&period_view)
+        .await?;
+        let calibration = db::calibration(self.store, &owner, &day_key, objectives).await?;
+        if self.store.data_revision().await? != objectives.revision || !valid() {
+            return Err(db::outdated());
+        }
+        Ok(Insights {
+            measurement: (&view).into(),
+            comparison,
+            trends,
+            projects,
+            history,
+            monthly,
+            calibration,
+            unavailable: scope.unavailable(),
+        })
+    }
 }

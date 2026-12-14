@@ -5,9 +5,10 @@
 
 use chrono::{DateTime, Utc};
 
-use super::platform::{RawInputEvent, WindowDescriptor};
+use super::platform::{Change, RawInputEvent, WindowDescriptor};
 use super::redact::redact_clipboard;
 use super::store::{InputEventKind, NewInputEvent};
+use std::{collections::VecDeque, time::Instant};
 
 /// Coalesces one tick of raw input into at most one row per kind, attributed
 /// to `app` (the focused app when the tick drained the buffer).
@@ -87,6 +88,71 @@ impl FocusTracker {
     }
 }
 
+/// Ingress for one device. Native callbacks never wait on SQL, AX or OCR.
+/// Only a PID/handle, a monotonic stamp and an arrival sequence are queued.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Boundary {
+    pub stamp: Instant,
+    pub at: DateTime<Utc>,
+    pub sequence: u64,
+    pub change: Change,
+    pub generation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Boundaries {
+    queue: VecDeque<Boundary>,
+    next: u64,
+    reduced: bool,
+    pub blocked: u8,
+    last_gate: [Option<Instant>; 3],
+}
+
+impl Boundaries {
+    pub fn push(&mut self, stamp: Instant, at: DateTime<Utc>, change: Change, generation: u64) {
+        let flag: Option<(u8, bool)> = match change {
+            Change::Sleep(v) => Some((1, v)),
+            Change::Session(v) => Some((2, v)),
+            Change::Lock(v) => Some((4, v)),
+            Change::Unknown => {
+                self.reduced = true;
+                None
+            }
+            Change::Focus(..) => None,
+        };
+        if let Some((bit, on)) = flag {
+            let latest = &mut self.last_gate[bit.trailing_zeros() as usize];
+            if latest.is_some_and(|last| stamp < last) {
+                self.reduced = true;
+                return;
+            }
+            *latest = Some(stamp);
+            if on {
+                self.blocked |= bit;
+            } else {
+                self.blocked &= !bit;
+            }
+        }
+        if self.queue.len() == 128 {
+            self.queue.pop_front();
+            self.reduced = true;
+        }
+        self.next = self.next.wrapping_add(1);
+        self.queue.push_back(Boundary {
+            stamp,
+            at,
+            change,
+            sequence: self.next,
+            generation,
+        });
+    }
+    pub fn drain(&mut self) -> (Vec<Boundary>, bool) {
+        let mut events = self.queue.drain(..).collect::<Vec<_>>();
+        events.sort_unstable_by_key(|event| (event.stamp, event.sequence));
+        (events, std::mem::take(&mut self.reduced))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +160,22 @@ mod tests {
 
     fn at(second: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 10, 1, 10, 0, second).unwrap()
+    }
+
+    #[test]
+    fn precision_boundary_late_unlock_cannot_clear_a_newer_lock() {
+        let mut q = Boundaries::default();
+        let t = Instant::now();
+        q.push(
+            t + std::time::Duration::from_secs(2),
+            at(2),
+            Change::Lock(true),
+            0,
+        );
+        q.push(t, at(0), Change::Lock(false), 0);
+        assert_ne!(q.blocked, 0);
+        let (_, lost) = q.drain();
+        assert!(lost);
     }
 
     #[test]

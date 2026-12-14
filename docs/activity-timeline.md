@@ -15,8 +15,8 @@ lanes) build on the query API below. Terms are in
 |---|---|
 | `src-tauri/src/activity/timeline/builder.rs` | Pure state machine: frames → `Opened` / `Window` / `Closed` / `Gap` events; gap classification |
 | `src-tauri/src/activity/timeline/context.rs` | Session context: browser domain, editor workspace from the window title |
-| `src-tauri/src/activity/timeline/categorize.rs` | The ten-class categorizer and its confidence floor |
-| `src-tauri/src/activity/timeline/stats.rs` | Day statistics (focused, idle, away, top apps, categories) |
+| `src-tauri/src/activity/timeline/categorize.rs` | Deterministic categories with an unknown outcome below the confidence floor |
+| `src-tauri/src/activity/timeline/stats.rs` | Interval union, period report and legacy statistics |
 | `src-tauri/src/activity/timeline/db.rs` | Timeline tables: batch persistence, day/detail/search queries, debug export sections |
 | `src-tauri/src/activity/timeline/etl.rs` | One incremental pass over unprocessed frames |
 | `src-tauri/src/activity/timeline/mod.rs` | Tauri commands, background loop, exclusion/retention filtering, agent tool wiring |
@@ -51,10 +51,20 @@ later frames may still continue it). Meeting evidence (Clovy recordings) is
 loaded from the older of the open session's start and the first unprocessed
 frame, so a first build over weeks of retained frames still sees old meetings.
 
+Verified foreground events and periodic frames share the same cursor.
+The next foreground boundary closes the prior session at the recorded
+instant even if less than two seconds have elapsed. In an A → B → A
+sequence with switches at 400 ms and 1,000 ms, B contributes exactly
+600 ms. Health interruptions also close a session when no subsequent frame
+has arrived. A lock or exclusion cannot join the sessions on its two sides.
+Existing sessions and historical gap classifications remain readable.
+Today displays the current level, last committed frame and local coverage
+separately from legacy session totals. See [capture health](activity-capture.md#diagnostics-and-recovery).
+
 Rules (`builder.rs`):
 
 - **Quadro útil**: o app, título da janela, URL ou texto mudou desde o quadro
-  anterior; houve entrada gravada (clique, tecla, troca ou clipboard) de 3 s
+  anterior; houve entrada gravada (clique ou tecla) de 3 s
   antes até 1 s depois do quadro; ou `input_idle_ms <= FRAME_SPAN + 1 s`
   (3.000 ms, inclusive). Esse último sinal vem do sistema a cada tick e inclui
   mouse, rolagem e trackpad, sem ampliar o tap nem gravar eventos sintéticos.
@@ -64,10 +74,9 @@ Rules (`builder.rs`):
   No Windows, quadros de `LockApp.exe` e `LogonUI.exe` também não contam como
   evidência de uma área de trabalho ociosa: o intervalo fica em **Ausente**,
   tanto enquanto o bloqueio continua quanto depois de retomar o trabalho.
-  A contagem preexistente dos apps de bloqueio do macOS é preservada.
-  O ETL recebe a duração em `StoredFrame` por `frames_after`; o limiar de 5 min
-  e a divisão entre sono, ociosidade e pausa não mudam. Ler parado por mais de
-  5 min sem nenhuma entrada continua podendo produzir uma lacuna ociosa.
+  O limite de 5 min para lacunas de quadros úteis é independente do
+  limite configurável da estimativa de interação. Bloqueio confirmado
+  e suspensão observada pelo sistema contam como ausência no macOS.
 - **Sessions**: consecutive useful frames of the same app (name and bundle id /
   executable name / AUMID) and context. A new context splits a session only when
   both are known: the browser's domain (`filter::url_host`, no `www.`) or the
@@ -76,19 +85,18 @@ Rules (`builder.rs`):
   A session lasts from its first frame to the next session's first frame, or to
   its last useful frame + 2 s when a gap follows. At most one session is
   active; it is categorized provisionally on every pass and finally on close.
-- **Gaps**: more than 5 minutes between the end of a useful frame and the next
-  one. Classified as `paused` (a pause record of one reason covers at least
-  half; the reason is kept: `manual`, `work_hours`, `low_disk`, or
-  `protected_video`), else `idle` (idle frames cover at least half), else
-  `sleep` (no frames: the computer slept, capture was off, or an excluded app was in
-  front). A gap closes the session before it, so its time is never session
-  time. An active session left more than 5 minutes after its last useful frame
-  is closed by the next pass that caught up.
-- **Ongoing gap**: while the gap has not ended yet (an unchanged screen, an open
-  pause, the machine asleep), it is not stored; reads that are caught up with
-  capture add it from the last useful frame to now (`ongoing: true`, `id` 0),
-  classified the same way, so the view, stats, and agent count idle and away
-  time as it happens. The next useful frame stores the real gap.
+- **Gaps** begin at a known interruption, including before the first
+  useful frame. The read overlays capture intervals and pauses, splitting
+  inferred gaps to preserve their actual boundaries. Pauses keep the
+  `manual`, `work_hours`, `protected_video` or `low_disk` reason. A gap
+  longer than five minutes without a useful frame can be idle when idle
+  frames cover at least half of it. Otherwise an unexplained gap stays
+  unknown. Only confirmed lock or sleep contributes to away time.
+- **Ongoing gaps** extend through the read time when still open, including
+  across local midnight. The next useful frame can finalize an inferred
+  gap. Migration 8 adds `timeline_gap_evidence` for precise causes alongside
+  the original constrained `timeline_gaps.kind`. An older ambiguous
+  `sleep` value without a corroborating observation reads as `unknown`.
 - **Time going backwards** (clock change, imported fixture): the open session
   closes and the builder restarts without a gap; the first frame past the time
   reached before the rewind restarts it again, so no gap spans time already
@@ -100,12 +108,14 @@ Rules (`builder.rs`):
 known apps; terminals get a small coding prior, browsers none), window titles
 and URLs weighted by each window's share of the session's frames (pull
 requests, devops consoles and files, planning, design, docs, communication,
-meeting URLs, research sites, entertainment; unknown titles nudge research),
+meeting URLs, research sites, entertainment),
 captured text tokens (devops commands, code keywords, meeting controls, diffs),
 and meeting audio (a Clovy recording in `recording_sessions` overlapping the
 session: strong with a meeting app or meeting URL, weak otherwise). Confidence
 is the winner's share of the total; below `CONFIDENCE_FLOOR` (0.35) the session
-is `idle_personal`.
+is `unknown`. The old SQLite constraint still uses the `idle_personal`
+slot for low scores. The reader checks confidence before exposing a category,
+so an inconclusive result is distinct from supported personal activity.
 
 | Stored (`category`) | DTO | UI |
 |---|---|---|
@@ -136,13 +146,150 @@ Retention: each sweep also deletes closed sessions, gaps, and search documents
 older than the retention period, and every query clamps its range to the
 period, so search and the agent never return expired data.
 
-## Query API (Rust, for later slices)
+## Period report
+
+`stats::aggregate(range, scope, revision) -> ActivityReport` computes the
+version 2 report. The revision is the committed timeline frame cursor.
+The selected local day, Monday-based week, or calendar month supplies two
+local calendar boundaries. The desktop sends the corresponding UTC instants
+as a half-open interval. All intersections, differences and unions use
+milliseconds. A daylight saving day may span 23 or 25 hours. Only the UI
+rounds values for display.
+
+- `coverage.fromMs` and `toMs` bound the computable slice after the
+  retention cutoff and the current time. `expiredMs` measures the earlier
+  part. `excludedMs` is the union of explicit off periods, intentional
+  pauses, outside work hours, protected video, known exclusions, confirmed
+  lock and suspension. No excluded identity accompanies this duration.
+- `eligibleMs` is the balance. Low disk, lost permission, storage failure
+  and unknown time remain eligible. `pausedMs` describes pauses by cause and
+  can overlap failures. `unknownMs` measures eligible time with neither a
+  local observation nor a diagnosed failure. Coverage ratios divide the
+  union of observed intervals by eligible time. The ratios are null with
+  `noEligibleTime` or `expired` for an empty denominator.
+- `basic` includes higher levels, `contextual` includes intelligent capture,
+  and `content` requires successful text extraction. `combined` adds only
+  `importedOnlyMs` beyond local coverage. For 100 eligible minutes with
+  60 local, 40 with content and ten additional imported minutes, the
+  respective ratios are 60%, 40% and 70%. The imported source is a test
+  input only. Recorded days have some coverage. Partial days have some
+  coverage and uncovered eligible time. The live capture banner uses the
+  same aggregate over local observations without scanning session history.
+- `stats.focusedMs` and the report's `focusedMs` are compatibility names
+  for `foregroundMs`, the union of session time after gaps and exclusions.
+  Earlier sessions own overlapping milliseconds on clock reversal, ordered
+  by start and ID. Category totals use that same assignment. Raw chronology
+  stays available. `idleMs` and `awayMs` describe distinct gap types.
+- `interactionMs` uses recent system input or stored clicks and keys within
+  three seconds. A changing screen can keep a session open by itself.
+  On reaching `inactivityMinutes`, trailing interaction rolls back to the
+  last input. An unchanged document or documentation context can support
+  estimated reading. A stable build progress or deployment status view can
+  support estimated supervision. Both require prior input and a bounded
+  idle interval. `estimatedFocusMs` combines those disjoint estimates.
+  Legacy frames with no input evidence cannot establish interaction.
+- An active profile's overlapping note recordings supply the meeting lane
+  in Today. Meetings can overlap interaction. The remaining foreground
+  classification gives priority to meeting, then estimated supervision and
+  reading, with the remainder in `unclassifiedMs`. Audio, microphone use
+  and point dictations supply no meeting or interaction duration. Agent
+  execution requires an independent interval. `agentMs` stays null without
+  one. Existing coding blocks are context only. The 30-minute session and
+  18-minute parallel execution fixture therefore reports 30 and 18 separately.
+
+## Objectives and corrections
+
+The desktop adds an optional `objectives` projection (version 1) to the
+version 2 report. Its revision tracks edits separately from the ETL cursor.
+A piece references the original application session, with its own half-open
+time range, primary objective, tags, origin, confidence and opaque evidence
+references. The projection uses the same disjoint foreground intervals as
+the report. An extra tag adds a filter without adding any milliseconds.
+The Objectives list preserves application order. Select a row to inspect
+the origin and expand the references, including on an estimated or pending
+piece.
+
+The first applicable level wins, in this order.
+
+1. A manual correction or merge over the selected interval.
+2. An intentional session with a label.
+3. Matching rules at the highest numeric priority.
+4. An authorized stable link.
+5. The nearest marked root of the active document.
+6. Local evidence such as an editor workspace or activity category.
+7. An accepted suggestion. Dismissing a proposed match writes nothing.
+
+Different objectives at the winning priority leave the piece pending.
+Equivalent matches can contribute several tags. Local inferences and
+suggestions are estimates. Missing evidence leaves the objective unknown.
+A title alone cannot establish a run, distraction, approval or duration.
+
+Enable document capture and choose a folder in the native picker to allow
+root detection. For an existing document the resolver tests only the path
+components and ancestors inside the most specific grant. It checks for
+`.git`, `Cargo.toml`, `Package.swift`, `package.json`, `pyproject.toml` and
+`.obsidian`, rejects parent traversal and symbolic links, and never lists
+the directory or reads document contents. Two roots named `demo` have
+different local suffixes. The overview shows short names. Removing the
+folder or disabling the field removes the derived root on the next read.
+[Source availability](coding-agent-sessions.md#links-to-activity-objectives)
+describes the limits of the optional adapters.
+
+### Examples in the desktop
+
+- Select a session, open **Edit attribution**, choose a time range and set
+  the objective to Launch with the tags Work and Demo. Preview and save.
+  To split a block, select **Split** and choose an instant inside the
+  session. To merge, extend the interval across the intended records and
+  set one objective. Raw sessions, exclusions and gaps survive both edits.
+- Match three one-minute records by application. Suppose the middle minute
+  already has a manual correction. The preview lists three records, one
+  conflict and two changes. Launch gains two minutes and the original three
+  minutes of foreground time stay unchanged. **Undo change** appends an
+  inverse revision and restores the earlier interpretation of the still
+  visible records. A second rule with the same priority and a different
+  objective leaves the contested interval pending until resolved.
+- Application rules match the name, title rules match a substring, path
+  rules match complete path components and URL rules compare a committed
+  HTTP(S) URL. For example, `https://demo.invalid/check?q=1#result`
+  matches `https://demo.invalid/check`. Credentials, query and fragment are
+  stripped. An address being edited supplies no committed page evidence.
+  A historical rule applies to the previewed records in the chosen range.
+  **Future only** starts at confirmation and leaves those records unchanged.
+- Moving between a conversation and a validation page on the same confirmed
+  objective counts app switches separately. A 45-second personal check
+  stays visible with its own category. The block duration excludes those
+  45 seconds. Returning after 119 seconds can keep one block. At 120 seconds
+  the next piece starts another block. A confirmed competing objective
+  always separates blocks, as does a gap longer than five minutes.
+- Start a labeled session in **Objectives**. Leave duration blank for a
+  manual end or set minutes for a deadline. Optional absence handling
+  defaults to 120 minutes away or 30 minutes asleep. An ongoing absence
+  can show a reminder after 15 minutes. On reaching the threshold, the end
+  moves back to the beginning of the absence. The next read or background
+  pass reconciles a restart, including overnight suspension. Undoing an
+  automatic end restores the session while pauses, private intervals and
+  sleep still contribute zero. These controls never call the recorder.
+
+### Storage and replay
+
+Migration 9 adds `activity_revisions`, `activity_intents`,
+`activity_folders` and `activity_stale` in encrypted activity storage.
+The desktop `activity_edit` command binds a preview to the current revision,
+normalized edit, settings and evidence. Confirmation rechecks the preview
+under a SQLite writer reservation. A stale preview must be repeated.
+The revision and affected hour/day summary generation markers commit or
+roll back together. A new summary generation supersedes the old marker.
+Reads replay revisions over currently authorized evidence. No edit
+requests a narrative, changes capture permissions or rewrites raw frames.
+
+## Query API (Rust)
 
 All in `crate::activity::timeline` over an open `ActivityStore`:
 
 | Function | Use |
 |---|---|
-| `timeline_view(store, settings, from, to, now)` | Sessions and gaps overlapping `[from, to)` plus `TimelineStatsDto`, after current exclusions and retention |
+| `timeline_view(store, settings, from, to, now)` | Sessions and gaps overlapping `[from, to)` plus `ActivityReport` and its legacy stats projection after current exclusions and retention |
 | `search_view(store, settings, query, from, to, limit, now)` | FTS5 results (best first) with session id, app, title, URL, `seen_at`, snippet |
 | `visible_session_detail(store, settings, id, now)` | The session detail the view and the MCP server show: `None` past retention or when excluded; windows on excluded URLs are dropped, and the text excerpt with them |
 | `db::session_detail(store, id)` | Session, its windows (most seen first, ≤ 20), and a text excerpt (≤ 1500 chars), unfiltered |
@@ -160,7 +307,7 @@ allowed rows are found or the matches run out.
 
 | Command | Request | Returns |
 |---|---|---|
-| `activity_timeline` | `{ request: { from, to } }` (RFC 3339) | `{ availability, message, captureEnabled, sessions, gaps, stats }`; a gap with `ongoing: true` (`id` 0) runs to the time of the read |
+| `activity_timeline` | `{ request: { from, to } }` (RFC 3339) | `{ availability, message, captureEnabled, sessions, gaps, stats, report }` with optional versioned report and ongoing gaps clipped to the selected interval |
 | `activity_timeline_session` | `{ request: { id } }` | `{ session, windows, textExcerpt }` through `visible_session_detail`; error `activity_session_not_found` (also past retention or excluded) |
 | `activity_timeline_search` | `{ request: { query, from, to, limit } }` (`from`/`to`/`limit` nullable; limit 1 to 200, default 50) | `{ availability, results }` |
 | `activity_app_icon` | `{ request: { bundleId } }` | The installed app's icon as a 64x64 PNG data URL (at most 64 KB), or `null` when the app is gone, the id is malformed, the PNG exceeds 64 KB, or capture is unsupported (Linux) |
@@ -317,11 +464,14 @@ The timeline shows the day's workstreams by default ("Workstreams" /
 - **No workstreams yet** (no activity provider, or no completed hour folded):
   a notice says why (with a shortcut to the provider settings) and the day's
   captured sessions stay listed below it.
-- **Sessions**: the 24 h strip (one block per session colored by category,
-  distinct gap segments: idle, system sleep, paused for manual, work hours,
-  low disk, protected video, plus the extra lanes below) and the chronological
-  list with the live active session. Hour ticks sit at the real local times of
-  the selected day (`hourTicks`).
+- **Sessions** offers lanes and a chronological list with the same period
+  totals. Choose a day, week or month and inspect app, category, available
+  workspace, domain, representative window title or a single authorized file
+  reference. Filters narrow the rows. Totals describe the selected period.
+  Each session row opens its authorized detail with origin and category
+  confidence. Enter and Space activate the whole row. Escape restores focus.
+  Parallel states and gaps have text labels and times. The original day
+  strip and coding sessions remain available in the day disclosure.
 
 Data refreshes on `clovy://activity-timeline`, every 30 s for today, and on
 `clovy://day-intelligence` for the day shown (`use-day-intelligence.ts`).

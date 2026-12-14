@@ -25,6 +25,7 @@ use sqlx_sqlite::{
 use zeroize::Zeroizing;
 
 use super::key::{generate_key_hex, is_valid_key_hex, ActivityKeyStore, KeyStoreError};
+use super::settings::{ActivitySettings, Layer};
 
 pub const ACTIVITY_DB_FILE: &str = "activity.sqlite3";
 /// The processing-cursor consumer the retention rule honors: the timeline ETL.
@@ -254,6 +255,7 @@ pub struct PruneReport {
     pub timeline_sessions: u64,
     pub timeline_gaps: u64,
     pub search_documents: u64,
+    pub derived: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -543,6 +545,104 @@ const MIGRATIONS: &[ActivityMigration] = &[
         name: "frame_input_idle",
         statements: &["ALTER TABLE frames ADD COLUMN input_idle_ms INTEGER NULL"],
     },
+    ActivityMigration {
+        version: 7,
+        name: "capture_health",
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS capture_intervals(
+                id INTEGER PRIMARY KEY, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+                source TEXT NOT NULL, reason TEXT NOT NULL, level TEXT,
+                content INTEGER NOT NULL, reduced INTEGER NOT NULL, clock_ms INTEGER NOT NULL,
+                CHECK(end_ms>=start_ms))",
+            "CREATE INDEX IF NOT EXISTS capture_intervals_end ON capture_intervals(end_ms)",
+            "CREATE INDEX IF NOT EXISTS capture_breaks ON capture_intervals(start_ms) WHERE level IS NULL",
+            "CREATE TABLE IF NOT EXISTS frame_documents(
+                frame_id INTEGER PRIMARY KEY REFERENCES frames(id) ON DELETE CASCADE,
+                document_ref TEXT NOT NULL, project_root TEXT)",
+        ],
+    },
+    ActivityMigration {
+        version:8, name:"parallel_presence", statements:&[
+            "CREATE TABLE IF NOT EXISTS parallel_intervals(
+                id INTEGER PRIMARY KEY,start_ms INTEGER NOT NULL,end_ms INTEGER NOT NULL,
+                app_name TEXT NOT NULL,bundle_id TEXT NOT NULL,
+                signal TEXT NOT NULL CHECK(signal IN ('visibility','output','microphone')),
+                state TEXT NOT NULL CHECK(state IN ('visible','hidden','active','unavailable','inactive')),
+                CHECK(end_ms>=start_ms), UNIQUE(start_ms,signal,app_name,bundle_id))",
+            "CREATE INDEX IF NOT EXISTS parallel_end ON parallel_intervals(end_ms)",
+            "CREATE TABLE IF NOT EXISTS timeline_gap_evidence(
+                gap_id INTEGER PRIMARY KEY REFERENCES timeline_gaps(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL)",
+        ],
+    },
+    ActivityMigration {
+        version: 9, name:"activity_objectives", statements:&[
+            "CREATE TABLE IF NOT EXISTS activity_revisions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL,
+                from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL,
+                target INTEGER, edit TEXT)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS activity_inverse ON activity_revisions(target) WHERE action='undo'",
+            "CREATE TABLE IF NOT EXISTS activity_intents(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,start_ms INTEGER NOT NULL,
+                deadline INTEGER,end_ms INTEGER,reason TEXT,absent_ms INTEGER,sleep_ms INTEGER,resume_ms INTEGER NOT NULL)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS one_activity_intent ON activity_intents((1)) WHERE end_ms IS NULL",
+            "CREATE TABLE IF NOT EXISTS activity_folders(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT NOT NULL UNIQUE)",
+            "CREATE TABLE IF NOT EXISTS activity_stale(kind TEXT NOT NULL, item TEXT NOT NULL, generated TEXT NOT NULL,
+                revision INTEGER NOT NULL,PRIMARY KEY(kind,item))",
+        ],
+    },
+    ActivityMigration{
+        version:10,name:"day_activity_reviews", statements:&[
+            "CREATE TABLE IF NOT EXISTS activity_goals(
+                profile TEXT NOT NULL,tag TEXT NOT NULL,goal TEXT NOT NULL,PRIMARY KEY(profile,tag))",
+            "CREATE TABLE IF NOT EXISTS activity_reviews(
+                profile TEXT NOT NULL,reference TEXT NOT NULL,day TEXT NOT NULL,
+                revision INTEGER NOT NULL, prediction TEXT,previous TEXT,expected TEXT,
+                prior_available INTEGER NOT NULL,abstained INTEGER NOT NULL,
+                PRIMARY KEY(profile,reference))",
+            "CREATE INDEX IF NOT EXISTS reviews_by_day ON activity_reviews(profile,day)",
+        ],
+    },
+    ActivityMigration {
+        version:11,name:"retained_activity", statements:&[
+            "CREATE TABLE IF NOT EXISTS retained_spans(
+                start_ms INTEGER NOT NULL,end_ms INTEGER NOT NULL,policy TEXT NOT NULL,
+                PRIMARY KEY(start_ms,end_ms,policy))",
+            "CREATE INDEX IF NOT EXISTS retained_end ON retained_spans(end_ms)",
+            "CREATE TABLE IF NOT EXISTS activity_removals(
+                revision INTEGER PRIMARY KEY, start_ms INTEGER NOT NULL,end_ms INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS project_facts(
+                id TEXT PRIMARY KEY,owner TEXT NOT NULL,project TEXT NOT NULL,kind TEXT NOT NULL,
+                certainty TEXT NOT NULL,start_ms INTEGER NOT NULL,end_ms INTEGER NOT NULL,
+                policy TEXT NOT NULL,revision INTEGER NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS project_period ON project_facts(owner,project,end_ms)",
+            "CREATE TABLE IF NOT EXISTS fact_dependencies(
+                fact TEXT NOT NULL REFERENCES project_facts(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(fact,source,evidence))",
+            "CREATE INDEX IF NOT EXISTS facts_by_source ON fact_dependencies(source,evidence,fact)",
+            "INSERT INTO timeline_search(timeline_search,rank) VALUES('secure-delete',1)",
+            "CREATE TABLE IF NOT EXISTS activity_identity(id INTEGER PRIMARY KEY CHECK(id=1), salt TEXT NOT NULL)",
+            "INSERT OR IGNORE INTO activity_identity VALUES(1,lower(hex(randomblob(32))))",
+        ],
+    },
+    ActivityMigration {
+        version: 12,
+        name: "trace_exchange",
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS trace_batches(
+                id TEXT PRIMARY KEY,source TEXT NOT NULL CHECK(source='trace-0.2.1'),
+                device TEXT NOT NULL,from_ms INTEGER NOT NULL,to_ms INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS trace_spans(
+                batch TEXT NOT NULL REFERENCES trace_batches(id) ON DELETE CASCADE,
+                start_ms INTEGER NOT NULL,end_ms INTEGER NOT NULL CHECK(end_ms>start_ms),
+                identity TEXT NOT NULL,app TEXT NOT NULL,PRIMARY KEY(batch,start_ms,end_ms))",
+            "CREATE INDEX IF NOT EXISTS trace_period ON trace_spans(end_ms,start_ms)",
+            "CREATE TABLE IF NOT EXISTS trace_generation(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL)",
+            "INSERT OR IGNORE INTO trace_generation VALUES(1,0)",
+            "CREATE TRIGGER IF NOT EXISTS trace_added AFTER INSERT ON trace_batches BEGIN UPDATE trace_generation SET revision=revision+1; END",
+            "CREATE TRIGGER IF NOT EXISTS trace_removed AFTER DELETE ON trace_batches BEGIN UPDATE trace_generation SET revision=revision+1; END",
+        ],
+    },
 ];
 
 pub fn timestamp(at: DateTime<Utc>) -> String {
@@ -615,6 +715,41 @@ pub struct ActivityStore {
 }
 
 impl ActivityStore {
+    /// A status read must never create a database, mint a key, migrate, or
+    /// install a writable pool in the capture engine.
+    pub(super) async fn read_existing(
+        path: &Path,
+        keys: &dyn ActivityKeyStore,
+    ) -> Result<Option<Self>, StoreError> {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        ensure_cipher_available().await?;
+        let key = keys.load()?.ok_or(StoreError::KeyMissing)?;
+        if !is_valid_key_hex(&key) {
+            return Err(StoreError::KeyRejected);
+        }
+        let pragma = Zeroizing::new(format!("\"x'{}'\"", key.as_str()));
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .pragma("key", pragma.as_str().to_owned())
+            .busy_timeout(BUSY_TIMEOUT);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .map_err(classify)?;
+        let mut connection = pool.acquire().await?;
+        if migration_count(&mut connection).await? != MIGRATIONS.len() {
+            return Err(StoreError::SchemaMismatch(
+                "Activity history requires migration".into(),
+            ));
+        }
+        drop(connection);
+        Ok(Some(Self { pool }))
+    }
+
     /// Opens (or creates) the database. A missing key with an existing file
     /// is `KeyMissing`: nothing is deleted and no new key is minted, so the
     /// user decides through `recreate`.
@@ -658,6 +793,7 @@ impl ActivityStore {
             .filename(path)
             .create_if_missing(true)
             .pragma("key", key_pragma.as_str().to_owned())
+            .pragma("secure_delete", "ON")
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
             .busy_timeout(BUSY_TIMEOUT);
@@ -693,7 +829,16 @@ impl ActivityStore {
 
     pub async fn insert_frame(&self, frame: &NewFrame) -> Result<i64, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let text_id = upsert_text(&mut tx, frame.text.as_deref()).await?;
+        let id = Self::frame_on(&mut tx, frame).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub(super) async fn frame_on(
+        tx: &mut SqliteConnection,
+        frame: &NewFrame,
+    ) -> Result<i64, StoreError> {
+        let text_id = upsert_text(tx, frame.text.as_deref()).await?;
         let id = query(
             "INSERT INTO frames
                 (captured_at, app_name, bundle_id, window_title, browser_url, text_source, text_id, input_idle_ms)
@@ -710,7 +855,7 @@ impl ActivityStore {
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
-        tx.commit().await?;
+
         Ok(id)
     }
 
@@ -719,7 +864,16 @@ impl ActivityStore {
         frame: &NewSecondaryFrame,
     ) -> Result<i64, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let text_id = upsert_text(&mut tx, frame.text.as_deref()).await?;
+        let id = Self::secondary_on(&mut tx, frame).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub(super) async fn secondary_on(
+        tx: &mut SqliteConnection,
+        frame: &NewSecondaryFrame,
+    ) -> Result<i64, StoreError> {
+        let text_id = upsert_text(tx, frame.text.as_deref()).await?;
         let id = query(
             "INSERT INTO secondary_frames
                 (captured_at, display_id, app_name, bundle_id, window_title, browser_url, text_source, text_id)
@@ -736,7 +890,7 @@ impl ActivityStore {
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
-        tx.commit().await?;
+
         Ok(id)
     }
 
@@ -745,6 +899,15 @@ impl ActivityStore {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
+        Self::events_on(&mut tx, events).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn events_on(
+        tx: &mut SqliteConnection,
+        events: &[NewInputEvent],
+    ) -> Result<(), StoreError> {
         for event in events {
             query(
                 "INSERT INTO input_events (occurred_at, kind, app_name, count, clipboard_text)
@@ -758,7 +921,7 @@ impl ActivityStore {
             .execute(&mut *tx)
             .await?;
         }
-        tx.commit().await?;
+
         Ok(())
     }
 
@@ -794,6 +957,33 @@ impl ActivityStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    pub(super) async fn latest_visible_frame(
+        &self,
+        settings: &ActivitySettings,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>, StoreError> {
+        use futures_util::TryStreamExt;
+        let mut rows = query(
+            "SELECT captured_at, app_name, bundle_id, browser_url FROM frames
+             WHERE captured_at BETWEEN ? AND ? ORDER BY captured_at DESC, id DESC",
+        )
+        .bind(timestamp(settings.detail_floor(now)))
+        .bind(timestamp(now))
+        .fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            if !super::timeline::session_excluded(
+                row.try_get(1)?,
+                row.try_get(2)?,
+                None,
+                row.try_get(3)?,
+                settings,
+            ) {
+                return Ok(Some(row.try_get(0)?));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn latest_frame_at(&self) -> Result<Option<String>, StoreError> {
@@ -902,70 +1092,260 @@ impl ActivityStore {
         self.processing_cursor(consumer).await
     }
 
-    /// Deletes rows older than `retention_days` that the timeline already
-    /// processed, then reclaims a bounded number of free pages. Frames are
-    /// bounded by the cursor id; other tables by the cursor frame's time.
-    pub async fn prune(
+    pub(crate) async fn data_revision(&self) -> Result<i64, StoreError> {
+        Ok(query("SELECT coalesce(max(id),0) FROM activity_revisions")
+            .fetch_one(&self.pool)
+            .await?
+            .get(0))
+    }
+    pub async fn retention_impact(
+        &self,
+        current: &ActivitySettings,
+        next: &ActivitySettings,
+        now: DateTime<Utc>,
+    ) -> Result<i64, StoreError> {
+        let mut affected = 0;
+        for layer in Layer::ALL {
+            let lo = current.floor(layer, now);
+            let hi = next.floor(layer, now);
+            if hi <= lo {
+                continue;
+            }
+            let statement=match layer {
+                Layer::Raw=>"SELECT COUNT(*) FROM (SELECT captured_at FROM frames UNION ALL SELECT captured_at FROM secondary_frames UNION ALL SELECT occurred_at FROM input_events UNION ALL SELECT started_at FROM coding_agent_blocks) WHERE captured_at>=? AND captured_at<?",
+                Layer::Project=>"SELECT COUNT(*) FROM project_facts WHERE end_ms>? AND start_ms<?",
+                Layer::Daily=>"SELECT count(DISTINCT date(at,'unixepoch','localtime')) FROM
+                    (SELECT start_ms/1000 AS at FROM retained_spans UNION ALL SELECT unixepoch(started_at) FROM timeline_sessions UNION ALL SELECT unixepoch(day) FROM day_summaries)
+                    WHERE at*1000>=? AND at*1000<?",
+                Layer::Monthly=>"SELECT count(DISTINCT strftime('%Y-%m',at,'unixepoch','localtime')) FROM
+                    (SELECT start_ms/1000 AS at FROM retained_spans UNION ALL SELECT unixepoch(started_at) FROM timeline_sessions)
+                    WHERE at*1000>=? AND at*1000<?",
+                Layer::Structured=>"SELECT COUNT(*) FROM (SELECT start_ms,end_ms FROM retained_spans UNION ALL
+                    SELECT unixepoch(started_at)*1000,unixepoch(ended_at)*1000 FROM timeline_sessions)
+                    WHERE end_ms>? AND start_ms<?",
+            };
+            let q = query(statement);
+            let q = if layer == Layer::Raw {
+                q.bind(timestamp(lo)).bind(timestamp(hi))
+            } else {
+                q.bind(lo.timestamp_millis()).bind(hi.timestamp_millis())
+            };
+            affected += q.fetch_one(&self.pool).await?.get::<i64, _>(0);
+        }
+        // Imported intervals expire at the earlier of the two detail limits.
+        // Count each affected interval once even if both limits change.
+        let lo = current.detail_floor(now);
+        let hi = next.detail_floor(now);
+        if hi > lo {
+            affected += query("SELECT count(*) FROM trace_spans WHERE end_ms>? AND start_ms<?")
+                .bind(lo.timestamp_millis())
+                .bind(hi.timestamp_millis())
+                .fetch_one(&self.pool)
+                .await?
+                .get::<i64, _>(0);
+        }
+        Ok(affected)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn prune(
         &self,
         now: DateTime<Utc>,
         retention_days: u32,
     ) -> Result<PruneReport, StoreError> {
-        let cursor = self.processing_cursor(TIMELINE_CONSUMER).await?;
-        let Some(cursor_at) = cursor.last_frame_at.filter(|_| cursor.last_frame_id > 0) else {
-            return Ok(PruneReport::default());
-        };
-        let cutoff = timestamp(now - chrono::Duration::days(i64::from(retention_days)));
-        let bound = std::cmp::min(cutoff.clone(), cursor_at);
+        self.prune_batch(
+            now,
+            &ActivitySettings {
+                retention_days,
+                ..Default::default()
+            },
+        )
+        .await
+    }
 
+    /// Commit each batch separately. A crash or a busy writer leaves the
+    /// remaining rows eligible on the next pass. Never advance an ETL cursor.
+    pub async fn sweep(
+        &self,
+        now: DateTime<Utc>,
+        settings: &ActivitySettings,
+    ) -> Result<(), StoreError> {
+        loop {
+            let r = self.prune_batch(now, settings).await?;
+            if [
+                r.frames,
+                r.secondary_frames,
+                r.input_events,
+                r.texts,
+                r.pauses,
+                r.timeline_sessions,
+                r.timeline_gaps,
+                r.search_documents,
+                r.derived,
+            ]
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+                < 1024
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+    async fn prune_batch(
+        &self,
+        now: DateTime<Utc>,
+        settings: &ActivitySettings,
+    ) -> Result<PruneReport, StoreError> {
+        let raw = settings.floor(Layer::Raw, now);
+        let detail = settings.detail_floor(now);
+        let cutoff = timestamp(raw);
+        let keep = [Layer::Structured, Layer::Daily, Layer::Monthly]
+            .map(|l| settings.floor(l, now))
+            .into_iter()
+            .min()
+            .unwrap_or(raw);
+        let cursor = self.processing_cursor(TIMELINE_CONSUMER).await?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let frames = query("DELETE FROM frames WHERE id <= ? AND captured_at < ?")
+        let pending = query("SELECT 1 FROM frames WHERE id>? AND captured_at<? LIMIT 1")
             .bind(cursor.last_frame_id)
             .bind(&cutoff)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?
-            .rows_affected();
-        let secondary_frames = query("DELETE FROM secondary_frames WHERE captured_at < ?")
-            .bind(&bound)
+            .is_some();
+        let bound = if pending {
+            cursor
+                .last_frame_at
+                .as_ref()
+                .filter(|_| cursor.last_frame_id > 0)
+                .map(|t| t.min(&cutoff))
+        } else {
+            Some(&cutoff)
+        };
+        query("UPDATE timeline_sessions SET status='closed' WHERE status='active' AND ended_at<?")
+            .bind(timestamp(detail))
             .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        let input_events = query("DELETE FROM input_events WHERE occurred_at < ?")
-            .bind(&bound)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        let pauses = query("DELETE FROM pauses WHERE ended_at IS NOT NULL AND ended_at < ?")
-            .bind(&bound)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        let texts = query(
-            "DELETE FROM frame_texts
-             WHERE NOT EXISTS (SELECT 1 FROM frames WHERE frames.text_id = frame_texts.id)
-               AND NOT EXISTS (SELECT 1 FROM secondary_frames s WHERE s.text_id = frame_texts.id)",
-        )
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        // Derived timeline rows follow the same period (search included).
+            .await?;
+        // Keep only authorized time spans. No app, category, session id,
+        // document, title or text (including digests of the original).
+        let expired=query("SELECT id,started_at,ended_at,app_name,bundle_id,context_kind,context FROM timeline_sessions
+             WHERE status='closed' AND started_at<? ORDER BY id LIMIT 1024")
+             .bind(timestamp(detail)).fetch_all(&mut *tx).await?;
+        let policy = settings.evidence_policy();
+        let mut ids = vec![];
+        for r in expired {
+            let id = r.get::<i64, _>(0);
+            ids.push(id);
+            if keep >= detail || r.get::<&str, _>(2) <= timestamp(keep).as_str() {
+                continue;
+            }
+            let domain = (r.get::<Option<&str>, _>(5) == Some("domain"))
+                .then(|| r.get::<Option<&str>, _>(6))
+                .flatten();
+            if super::timeline::session_excluded(r.get(3), r.get(4), domain, None, settings) {
+                continue;
+            }
+            if !settings.ignored_domains.is_empty()
+                && query("SELECT browser_url FROM timeline_session_windows WHERE session_id=?")
+                    .bind(id)
+                    .fetch_all(&mut *tx)
+                    .await?
+                    .iter()
+                    .any(|w| {
+                        super::filter::url_matches_domains(w.get(0), &settings.ignored_domains)
+                    })
+            {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (parse_time(r.get(1)), parse_time(r.get(2))) {
+                query("INSERT OR IGNORE INTO retained_spans VALUES(?,?,?)")
+                    .bind(a.max(keep).timestamp_millis())
+                    .bind(b.timestamp_millis())
+                    .bind(&policy)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        let ids = serde_json::json!(ids).to_string();
+        let search_documents=query("DELETE FROM timeline_search WHERE rowid IN
+            (SELECT rowid FROM timeline_search WHERE seen_at<? LIMIT 1024) OR session_id IN (SELECT value FROM json_each(?))")
+            .bind(timestamp(detail)).bind(&ids).execute(&mut *tx).await?.rows_affected();
         let timeline_sessions =
-            query("DELETE FROM timeline_sessions WHERE status = 'closed' AND ended_at < ?")
-                .bind(&cutoff)
+            query("DELETE FROM timeline_sessions WHERE id IN (SELECT value FROM json_each(?))")
+                .bind(ids)
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-        let timeline_gaps = query("DELETE FROM timeline_gaps WHERE ended_at < ?")
-            .bind(&cutoff)
-            .execute(&mut *tx)
+        let frames=query("DELETE FROM frames WHERE id IN (SELECT id FROM frames WHERE id<=? AND captured_at<? LIMIT 1024)")
+            .bind(cursor.last_frame_id).bind(&cutoff).execute(&mut *tx).await?.rows_affected();
+        let secondary_frames=query("DELETE FROM secondary_frames WHERE id IN (SELECT id FROM secondary_frames WHERE captured_at<? LIMIT 1024)")
+            .bind(bound).execute(&mut *tx).await?.rows_affected();
+        let input_events=query("DELETE FROM input_events WHERE id IN (SELECT id FROM input_events WHERE occurred_at<? LIMIT 1024)")
+            .bind(bound).execute(&mut *tx).await?.rows_affected();
+        let pauses = query(
+            "DELETE FROM pauses WHERE id IN (SELECT id FROM pauses WHERE ended_at<? LIMIT 1024)",
+        )
+        .bind(bound)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let texts=query("DELETE FROM frame_texts WHERE id IN (SELECT id FROM frame_texts t WHERE
+            NOT EXISTS (SELECT 1 FROM frames WHERE text_id=t.id) AND NOT EXISTS(SELECT 1 FROM secondary_frames WHERE text_id=t.id) LIMIT 1024)")
+            .execute(&mut *tx).await?.rows_affected();
+        let timeline_gaps=query("DELETE FROM timeline_gaps WHERE id IN (SELECT id FROM timeline_gaps WHERE ended_at<? LIMIT 1024)")
+            .bind(timestamp(settings.floor(Layer::Structured,now))).execute(&mut *tx).await?.rows_affected();
+        let mut derived = 0;
+        for (statement,at) in [
+            ("DELETE FROM trace_spans WHERE rowid IN (SELECT rowid FROM trace_spans WHERE end_ms<=? LIMIT 1024)",detail),
+            ("UPDATE trace_spans SET start_ms=?1 WHERE start_ms<?1 AND end_ms>?1",detail),
+            ("DELETE FROM trace_batches WHERE rowid IN (SELECT rowid FROM trace_batches WHERE from_ms<? AND NOT EXISTS(SELECT 1 FROM trace_spans WHERE batch=trace_batches.id) LIMIT 1024)",detail),
+            ("DELETE FROM parallel_intervals WHERE id IN (SELECT id FROM parallel_intervals WHERE start_ms<? LIMIT 1024)",detail),
+            ("DELETE FROM capture_intervals WHERE id IN (SELECT id FROM capture_intervals WHERE end_ms<? LIMIT 1024)",keep),
+            ("DELETE FROM activity_intents WHERE rowid IN (SELECT rowid FROM activity_intents WHERE end_ms<? LIMIT 1024)",detail),
+            ("UPDATE activity_revisions SET edit=NULL WHERE rowid IN (SELECT rowid FROM activity_revisions WHERE edit IS NOT NULL AND from_ms<? AND to_ms<9223372036854775807 LIMIT 1024)",detail),
+            ("DELETE FROM retained_spans WHERE rowid IN (SELECT rowid FROM retained_spans WHERE end_ms<=? LIMIT 1024)",keep),
+            ("DELETE FROM project_facts WHERE rowid IN (SELECT rowid FROM project_facts WHERE end_ms<=? LIMIT 1024)",settings.floor(Layer::Project,now)),
+        ] {derived+=query(statement).bind(at.timestamp_millis()).execute(&mut *tx).await?.rows_affected();}
+        derived+=query("DELETE FROM coding_agent_blocks WHERE id IN (SELECT id FROM coding_agent_blocks WHERE started_at<? LIMIT 1024)").bind(timestamp(detail)).execute(&mut *tx).await?.rows_affected();
+        let day = detail
+            .max(settings.floor(Layer::Daily, now))
+            .with_timezone(&chrono::Local)
+            .date_naive();
+        for table in [
+            "day_hour_reports",
+            "day_workstreams",
+            "day_summaries",
+            "activity_reviews",
+        ] {
+            derived+=query(&format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE day<=? LIMIT 1024)"))
+                .bind(day.to_string()).execute(&mut *tx).await?.rows_affected();
+        }
+        // A closed session can still leave its last window in resumable state.
+        if let Some(row) = query("SELECT state_json FROM timeline_state WHERE id=1")
+            .fetch_optional(&mut *tx)
             .await?
-            .rows_affected();
-        let search_documents = query("DELETE FROM timeline_search WHERE seen_at < ?")
-            .bind(&cutoff)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+        {
+            let mut state: super::timeline::db::EtlState =
+                serde_json::from_str(row.get(0)).unwrap_or_default();
+            if state
+                .builder
+                .last_frame
+                .as_ref()
+                .is_some_and(|f| f.at < detail)
+            {
+                state.builder.open = None;
+                state.open_row_id = None;
+                state.builder.last_frame = None;
+                state.doc = None;
+                query("UPDATE timeline_state SET state_json=? WHERE id=1")
+                    .bind(serde_json::json!(state).to_string())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         tx.commit().await?;
-
         let report = PruneReport {
             frames,
             secondary_frames,
@@ -975,6 +1355,7 @@ impl ActivityStore {
             timeline_sessions,
             timeline_gaps,
             search_documents,
+            derived,
         };
         if report != PruneReport::default() {
             query(&format!(
@@ -994,37 +1375,106 @@ impl ActivityStore {
         dir: &Path,
         now: DateTime<Utc>,
         limit: u32,
-        extra: serde_json::Map<String, serde_json::Value>,
+        settings: &ActivitySettings,
+        valid: impl Fn() -> bool,
     ) -> Result<DebugExport, StoreError> {
+        // Use only the public, authorized projection for derived data.
+        // Never dump resumable ETL state, prompts or provider output.
+        let revision = self.data_revision().await?;
+        let epoch = settings.floor(Layer::Raw, now);
+        let far = now + chrono::Duration::milliseconds(1);
+        let view =
+            super::timeline::timeline_view(self, settings, settings.detail_floor(now), far, now)
+                .await?;
+        let allowed = |app: &str, bundle: Option<&str>, url: Option<&str>| {
+            !super::timeline::session_excluded(app, bundle, None, url, settings)
+        };
+        let fields = &settings.capture_fields;
+        let contextual = settings.capture_level >= super::settings::CaptureLevel::Contextual;
+        let content = settings.capture_level >= super::settings::CaptureLevel::Intelligent
+            && fields.text
+            && fields.ocr;
         let frames = {
             let mut rows = query(
                 "SELECT f.id, f.captured_at, f.app_name, f.bundle_id, f.window_title, f.browser_url,
                         f.text_source, f.text_id, t.text, f.input_idle_ms
                  FROM frames f LEFT JOIN frame_texts t ON t.id = f.text_id
-                 ORDER BY f.id DESC LIMIT ?",
-            )
+                 WHERE f.captured_at>=? AND f.captured_at<? ORDER BY f.id DESC LIMIT ?",
+            ).bind(timestamp(epoch)).bind(timestamp(far))
             .bind(i64::from(limit))
             .fetch_all(&self.pool)
             .await?
             .iter()
             .map(stored_frame)
             .collect::<Vec<_>>();
+            rows.retain(|r| {
+                allowed(
+                    &r.app_name,
+                    r.bundle_id.as_deref(),
+                    r.browser_url.as_deref(),
+                )
+            });
+            for r in &mut rows {
+                if !content {
+                    r.text_id = None;
+                    r.text = None
+                }
+                if !contextual || !fields.title {
+                    r.window_title = None
+                }
+                if !contextual || !fields.url {
+                    r.browser_url = None
+                }
+            }
             rows.reverse();
             rows
         };
-        let epoch = DateTime::<Utc>::UNIX_EPOCH;
-        let far = now + chrono::Duration::days(1);
-        let secondary_frames = self.secondary_frames_between(epoch, far).await?;
-        let input_events = self.input_events_between(epoch, far).await?;
+        let mut secondary_frames = self.secondary_frames_between(epoch, far).await?;
+        secondary_frames.retain(|r| {
+            allowed(
+                &r.app_name,
+                r.bundle_id.as_deref(),
+                r.browser_url.as_deref(),
+            )
+        });
+        for r in &mut secondary_frames {
+            if !content {
+                r.text = None
+            }
+            if !contextual || !fields.title {
+                r.window_title = None
+            }
+            if !contextual || !fields.url {
+                r.browser_url = None
+            }
+        }
+        let mut input_events = self.input_events_between(epoch, far).await?;
+        input_events.retain(|r| allowed(r.app_name.as_deref().unwrap_or_default(), None, None));
+        for r in &mut input_events {
+            if !content || !fields.clipboard || !settings.ignored_domains.is_empty() {
+                r.clipboard_text = None
+            }
+        }
         let pauses = self.pauses_between(epoch, far).await?;
-        let coding_agent_blocks = self.coding_agent_blocks_between(epoch, far).await?;
+        let mut coding_agent_blocks = self
+            .enabled_coding_agent_blocks_between(
+                &settings.coding_agents,
+                settings.detail_floor(now),
+                far,
+            )
+            .await?;
+        coding_agent_blocks.retain(|b| {
+            parse_time(&b.started_at).is_some_and(|at| at >= settings.detail_floor(now))
+        });
         let cursor = self.processing_cursor(TIMELINE_CONSUMER).await?;
         let schema_version: i64 = query("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
             .fetch_one(&self.pool)
             .await?
             .get(0);
 
-        let mut body = serde_json::json!({
+        let body = serde_json::json!({
+            "timelineSessions":view.sessions.into_iter().rev().take(limit as usize).collect::<Vec<_>>(),
+            "timelineGaps":view.gaps.into_iter().rev().take(limit as usize).collect::<Vec<_>>(),
             "exportedAt": timestamp(now),
             "database": ACTIVITY_DB_FILE,
             "schemaVersion": schema_version,
@@ -1035,8 +1485,8 @@ impl ActivityStore {
             "pauses": pauses,
             "codingAgentBlocks": coding_agent_blocks,
         });
-        if let Some(object) = body.as_object_mut() {
-            object.extend(extra);
+        if revision != self.data_revision().await? || !valid() {
+            return Err(std::io::Error::other("Activity changed during export").into());
         }
         std::fs::create_dir_all(dir)?;
         let path = dir.join(format!(
@@ -1117,25 +1567,12 @@ pub(in crate::activity) async fn advance_cursor_on(
     Ok(())
 }
 
-async fn migrate(pool: &SqlitePool) -> Result<(), StoreError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(classify)?;
-    query(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            applied_at TEXT NOT NULL
-        )",
+async fn migration_count(connection: &mut SqliteConnection) -> Result<usize, StoreError> {
+    let applied = sqlx::query_as::query_as::<_, (i64, String)>(
+        "SELECT version, name FROM schema_migrations ORDER BY version",
     )
-    .execute(&mut *tx)
-    .await
-    .map_err(classify)?;
-    let applied: Vec<(i64, String)> =
-        query("SELECT version, name FROM schema_migrations ORDER BY version")
-            .fetch_all(&mut *tx)
-            .await?
-            .iter()
-            .map(|row| (row.get(0), row.get(1)))
-            .collect();
+    .fetch_all(connection)
+    .await?;
     for (index, (version, name)) in applied.iter().enumerate() {
         match MIGRATIONS.get(index) {
             Some(known) if known.version == *version && known.name == name => {}
@@ -1148,7 +1585,23 @@ async fn migrate(pool: &SqlitePool) -> Result<(), StoreError> {
             None => return Err(StoreError::NewerSchema(*version)),
         }
     }
-    for migration in &MIGRATIONS[applied.len()..] {
+    Ok(applied.len())
+}
+
+async fn migrate(pool: &SqlitePool) -> Result<(), StoreError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(classify)?;
+    query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(classify)?;
+    let applied = migration_count(&mut tx).await?;
+    for migration in &MIGRATIONS[applied..] {
         for statement in migration.statements {
             query(statement).execute(&mut *tx).await?;
         }
@@ -1212,6 +1665,134 @@ fn stored_pause(row: &SqliteRow) -> Option<StoredPause> {
         ended_at: row.get(2),
         reason: PauseReason::parse(row.get::<&str, _>(3))?,
     })
+}
+
+/// Erasure is independent of expiry. Invalidate the entire text-bearing
+/// document if any part intersects, preserving only time outside the cut.
+pub(crate) async fn erase_interval(
+    conn: &mut SqliteConnection,
+    settings: &ActivitySettings,
+    revision: i64,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let (a, b) = (start.timestamp_millis(), end.timestamp_millis());
+    super::exchange::batches::erase(conn, a, b).await?;
+    query("INSERT INTO activity_removals VALUES(?,?,?)")
+        .bind(revision)
+        .bind(a)
+        .bind(b)
+        .execute(&mut *conn)
+        .await?;
+    let sessions=query("SELECT id,started_at,ended_at,app_name,bundle_id,context FROM timeline_sessions WHERE started_at<? AND ended_at>?")
+        .bind(timestamp(end)).bind(timestamp(start)).fetch_all(&mut *conn).await?;
+    let policy = settings.evidence_policy();
+    let mut spans = vec![];
+    for row in sessions {
+        let id = row.get::<i64, _>(0);
+        if !super::timeline::session_excluded(row.get(3), row.get(4), row.get(5), None, settings)
+            && !query("SELECT browser_url FROM timeline_session_windows WHERE session_id=?")
+                .bind(id)
+                .fetch_all(&mut *conn)
+                .await?
+                .iter()
+                .any(|r| super::filter::url_matches_domains(r.get(0), &settings.ignored_domains))
+        {
+            if let (Some(lo), Some(hi)) = (parse_time(row.get(1)), parse_time(row.get(2))) {
+                spans.push((lo.timestamp_millis(), hi.timestamp_millis(), policy.clone()));
+            }
+        }
+        query("DELETE FROM timeline_search WHERE session_id=?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        query("DELETE FROM timeline_sessions WHERE id=?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    for r in
+        query("SELECT start_ms,end_ms,policy FROM retained_spans WHERE start_ms<? AND end_ms>?")
+            .bind(b)
+            .bind(a)
+            .fetch_all(&mut *conn)
+            .await?
+    {
+        spans.push((r.get(0), r.get(1), r.get(2)));
+    }
+    for statement in [
+        "DELETE FROM retained_spans WHERE start_ms<? AND end_ms>?",
+        "DELETE FROM project_facts WHERE start_ms<? AND end_ms>?",
+        "DELETE FROM parallel_intervals WHERE start_ms<? AND end_ms>?",
+        "DELETE FROM activity_intents WHERE start_ms<? AND coalesce(end_ms,9223372036854775807)>?",
+        "UPDATE activity_revisions SET edit=NULL WHERE from_ms<? AND to_ms>? AND to_ms<9223372036854775807",
+    ] {query(statement).bind(b).bind(a).execute(&mut *conn).await?;}
+    for (lo, hi, stamp) in spans {
+        for (x, y) in [(lo, a), (b, hi)] {
+            if x < y {
+                query("INSERT OR IGNORE INTO retained_spans VALUES(?,?,?)")
+                    .bind(x)
+                    .bind(y)
+                    .bind(&stamp)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+    }
+    for statement in [
+        "DELETE FROM frames WHERE captured_at>=? AND captured_at<?",
+        "DELETE FROM secondary_frames WHERE captured_at>=? AND captured_at<?",
+        "DELETE FROM input_events WHERE occurred_at>=? AND occurred_at<?",
+        "DELETE FROM coding_agent_blocks WHERE ended_at>=? AND started_at<?",
+        "DELETE FROM timeline_search WHERE seen_at>=? AND seen_at<?",
+    ] {
+        query(statement)
+            .bind(timestamp(start))
+            .bind(timestamp(end))
+            .execute(&mut *conn)
+            .await?;
+    }
+    query("DELETE FROM frame_texts WHERE NOT EXISTS(SELECT 1 FROM frames WHERE text_id=frame_texts.id) AND NOT EXISTS(SELECT 1 FROM secondary_frames WHERE text_id=frame_texts.id)").execute(&mut *conn).await?;
+    // Keep the processing cursor. A pending builder holding an erased
+    // window cannot complete a session on a later pass.
+    if let Some(r) = query("SELECT state_json FROM timeline_state WHERE id=1")
+        .fetch_optional(&mut *conn)
+        .await?
+    {
+        let state: super::timeline::db::EtlState =
+            serde_json::from_str(r.get(0)).unwrap_or_default();
+        if state
+            .builder
+            .last_frame
+            .is_some_and(|f| (start..end).contains(&f.at))
+            || state
+                .builder
+                .open
+                .is_some_and(|s| s.started_at < end && s.ended_at > start)
+        {
+            query("DELETE FROM timeline_state")
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    for table in [
+        "day_summaries",
+        "day_workstreams",
+        "day_hour_reports",
+        "activity_reviews",
+    ] {
+        query(&format!("DELETE FROM {table} WHERE day BETWEEN ? AND ?"))
+            .bind(start.with_timezone(&chrono::Local).date_naive().to_string())
+            .bind(
+                (end - chrono::Duration::milliseconds(1))
+                    .with_timezone(&chrono::Local)
+                    .date_naive()
+                    .to_string(),
+            )
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1473,6 +2054,147 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn activity_stage8_legacy_file_rolls_back_and_resumes_only_pending_frames() {
+        use crate::activity::{settings, timeline};
+        use crate::day_intelligence::{db::hour_reports_of_day, hour::TimeOrigin};
+
+        let (dir, path) = temp_db();
+        let config = settings::settings_path(dir.path());
+        let saved=br#"{"defaultsVersion":1,"enabled":false,"mcpServer":false,"retentionDays":14,"ignoredApps":["Blocked"],"futureField":"unchanged"}"#;
+        std::fs::write(&config, saved).unwrap();
+        let keys = MemoryKeyStore::default();
+        let key = generate_key_hex();
+        keys.store(&key).unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .pragma("key", format!("\"x'{}'\"", key.as_str()))
+            .journal_mode(SqliteJournalMode::Wal)
+            .auto_vacuum(SqliteAutoVacuum::Incremental);
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        query("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL)").execute(&db).await.unwrap();
+        for m in &MIGRATIONS[..6] {
+            for sql in m.statements {
+                query(sql).execute(&db).await.unwrap();
+            }
+            query("INSERT INTO schema_migrations VALUES(?,?,'legacy')")
+                .bind(m.version)
+                .bind(m.name)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        query(r#"INSERT INTO day_hour_reports(hour,day,started_at,ended_at,active_minutes,summary,activities_json,distilled,distill_json,locale,provider,generated_at)
+            VALUES('2026-09-29T09','2026-09-29','2026-09-29T09:00:00Z','2026-09-29T10:00:00Z',12,'Old report','[{"description":"Legacy","minutes":12}]','','{}','en','fixture','2026-09-29T10:01:00Z')"#).execute(&db).await.unwrap();
+        let old = at(1, 9);
+        let fresh = at(29, 10);
+        let legacy = ActivityStore { pool: db };
+        legacy
+            .insert_frame(&frame(old, "ExpiredMarker"))
+            .await
+            .unwrap();
+        legacy
+            .advance_processing_cursor(TIMELINE_CONSUMER, 1, old)
+            .await
+            .unwrap();
+        for seconds in [0, 2] {
+            legacy
+                .insert_frame(&frame(fresh + ChronoDuration::seconds(seconds), "Pending"))
+                .await
+                .unwrap();
+        }
+        // Abort the last stamp after all six pending DDL groups have run.
+        query("CREATE TRIGGER fault BEFORE INSERT ON schema_migrations WHEN NEW.version=12 BEGIN SELECT RAISE(ABORT,'stage8 interrupted'); END")
+            .execute(legacy.pool()).await.unwrap();
+        legacy.close().await;
+        assert!(
+            matches!(ActivityStore::open(&path,&keys).await,Err(StoreError::Sql(e)) if e.to_string().contains("stage8 interrupted"))
+        );
+        let raw = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let count = |sql: &'static str| query_scalar::<_, i64>(sql);
+        assert_eq!(
+            count("SELECT count(*) FROM schema_migrations")
+                .fetch_one(&raw)
+                .await
+                .unwrap(),
+            6
+        );
+        assert_eq!(count("SELECT count(*) FROM sqlite_master WHERE name IN ('capture_intervals','parallel_intervals','activity_identity','trace_batches')").fetch_one(&raw).await.unwrap(),0);
+        assert_eq!(
+            count("SELECT last_frame_id FROM processing_cursor WHERE consumer='timeline'")
+                .fetch_one(&raw)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM frames")
+                .fetch_one(&raw)
+                .await
+                .unwrap(),
+            3
+        );
+        query("DROP TRIGGER fault").execute(&raw).await.unwrap();
+        raw.close().await;
+        let mut prior = None;
+        for pass in 0..2 {
+            let settings = settings::load_at_startup(&config);
+            assert!(!settings.enabled && !settings.mcp_server && !settings.allow_continuity);
+            assert_eq!(settings.retention_days, 14);
+            assert_eq!(settings.ignored_apps, ["Blocked"]);
+            assert_eq!(std::fs::read(&config).unwrap(), saved);
+            let store = ActivityStore::open(&path, &keys).await.unwrap();
+            let stamps: Vec<(i64, String, String)> =
+                query_as("SELECT version,name,applied_at FROM schema_migrations ORDER BY version")
+                    .fetch_all(store.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(stamps.len(), MIGRATIONS.len());
+            assert!(stamps[..6].iter().all(|s| s.2 == "legacy"));
+            if let Some(prev) = prior.replace(stamps.clone()) {
+                assert_eq!(prev, stamps);
+            }
+            let reports = hour_reports_of_day(&store, "2026-09-29").await.unwrap();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].activities[0].origin, TimeOrigin::Legacy);
+            assert_eq!(reports[0].activities[0].minutes, 12);
+            assert!(reports[0].activities[0].seconds.is_none());
+            let now = at(30, 12);
+            let result = timeline::etl::run_pass(&store, now, &[]).await.unwrap();
+            assert_eq!(result.frames, if pass == 0 { 2 } else { 0 });
+            assert_eq!(
+                store
+                    .processing_cursor(TIMELINE_CONSUMER)
+                    .await
+                    .unwrap()
+                    .last_frame_id,
+                3
+            );
+            let view = timeline::timeline_view(&store, &settings, old, now, now)
+                .await
+                .unwrap();
+            assert_eq!(view.sessions.len(), 1);
+            assert_eq!(view.sessions[0].started_at, timestamp(fresh));
+            assert_eq!(
+                count("SELECT count(*) FROM timeline_search WHERE body LIKE '%ExpiredMarker%'")
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap(),
+                0
+            );
+            store.close().await;
+        }
+    }
+
+    #[tokio::test]
     async fn migration_6_adds_nullable_idle_time_and_preserves_old_frames() {
         let (_dir, path) = temp_db();
         let keys = MemoryKeyStore::default();
@@ -1511,7 +2233,7 @@ mod tests {
             .iter()
             .map(|row| row.get(0))
             .collect();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         assert_eq!(
             store.frames_after(0, 10).await.unwrap()[0].text.as_deref(),
             Some("kept")
@@ -1670,6 +2392,8 @@ mod tests {
             "DROP TABLE day_workstreams",
             "DROP TABLE day_hour_reports",
             "DROP TABLE day_summaries",
+            "DROP TABLE activity_reviews",
+            "DROP TABLE activity_goals",
             "DROP TABLE day_intelligence_runs",
             "ALTER TABLE frames DROP COLUMN input_idle_ms",
             "DELETE FROM schema_migrations WHERE version >= 3",
@@ -1696,6 +2420,12 @@ mod tests {
                 (4, "day_intelligence".to_string()),
                 (5, "day_workstream_periods".to_string()),
                 (6, "frame_input_idle".to_string()),
+                (7, "capture_health".to_string()),
+                (8, "parallel_presence".to_string()),
+                (9, "activity_objectives".to_string()),
+                (10, "day_activity_reviews".to_string()),
+                (11, "retained_activity".to_string()),
+                (12, "trace_exchange".to_string()),
             ]
         );
         assert!(store
@@ -1718,6 +2448,8 @@ mod tests {
             "DROP TABLE day_workstreams",
             "DROP TABLE day_hour_reports",
             "DROP TABLE day_summaries",
+            "DROP TABLE activity_reviews",
+            "DROP TABLE activity_goals",
             "DROP TABLE day_intelligence_runs",
             "ALTER TABLE frames DROP COLUMN input_idle_ms",
             "DELETE FROM schema_migrations WHERE version >= 4",
@@ -1734,7 +2466,7 @@ mod tests {
             .iter()
             .map(|row| row.get(0))
             .collect();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         assert!(
             crate::day_intelligence::db::summary_of_day(&store, "2026-10-01")
                 .await
@@ -1878,6 +2610,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retention_stage5_recovers_from_interrupted_cleanup_with_pending_frames() {
+        let (_dir, path) = temp_db();
+        let keys = MemoryKeyStore::default();
+        let store = ActivityStore::open(&path, &keys).await.unwrap();
+        let now = at(30, 12);
+        let old = at(1, 9);
+        store
+            .insert_frame(&frame(old, "SensitiveRow"))
+            .await
+            .unwrap();
+        query("WITH RECURSIVE indices(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM indices WHERE i<1030)
+              INSERT INTO frames(captured_at,app_name,text_source,text_id)
+              SELECT f.captured_at,f.app_name,f.text_source,f.text_id FROM frames f,indices WHERE f.id=1").execute(store.pool()).await.unwrap();
+        store
+            .advance_processing_cursor(TIMELINE_CONSUMER, 1030, old)
+            .await
+            .unwrap();
+        let report = store.prune(now, 7).await.unwrap();
+        assert_eq!(report.frames, 1024);
+        store.close().await;
+        let store = ActivityStore::open(&path, &keys).await.unwrap();
+        let settings = ActivitySettings {
+            retention_days: 7,
+            ..Default::default()
+        };
+        store.sweep(now, &settings).await.unwrap();
+        let left = store.frames_after(0, 100).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, 1031);
+        assert_eq!(
+            store
+                .processing_cursor(TIMELINE_CONSUMER)
+                .await
+                .unwrap()
+                .last_frame_id,
+            1030
+        );
+        assert_eq!(
+            store
+                .debug_export(path.parent().unwrap(), now, 500, &settings, || true)
+                .await
+                .unwrap()
+                .frames,
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn debug_export_contains_rows_but_never_the_key() {
         let (dir, path) = temp_db();
         let keys = MemoryKeyStore::default();
@@ -1897,13 +2677,33 @@ mod tests {
             .await
             .unwrap();
         let export = store
-            .debug_export(dir.path(), at(5, 11), 500, serde_json::Map::new())
+            .debug_export(
+                dir.path(),
+                at(5, 11),
+                500,
+                &ActivitySettings::default(),
+                || true,
+            )
             .await
             .expect("export");
         assert_eq!(export.frames, 1);
         assert_eq!(export.input_events, 1);
         let body = std::fs::read_to_string(&export.path).unwrap();
         assert!(body.contains("exported text"));
+        let old = store
+            .debug_export(
+                dir.path(),
+                at(5, 11) + chrono::Duration::days(31),
+                500,
+                &ActivitySettings::default(),
+                || true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(old.frames, 0);
+        assert!(!std::fs::read_to_string(old.path)
+            .unwrap()
+            .contains("exported text"));
         let key = keys.current().unwrap();
         assert!(!body.contains(&key));
         assert!(!body.to_lowercase().contains(&key.to_lowercase()));

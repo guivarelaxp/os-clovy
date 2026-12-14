@@ -7,7 +7,13 @@ const invokeMock = vi.fn();
 // Each `listen` resolves only when the test says so, like a Tauri listener
 // still registering when its effect is torn down.
 const listeners = vi.hoisted(
-  () => [] as { event: string; unlisten: () => void; resolve: () => void }[],
+  () =>
+    [] as {
+      event: string;
+      deliver: (event: { payload: unknown }) => void;
+      unlisten: () => void;
+      resolve: () => void;
+    }[],
 );
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
@@ -20,10 +26,10 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
-    (event: string) =>
+    (event: string, deliver: (event: { payload: unknown }) => void) =>
       new Promise((resolve) => {
         const unlisten = vi.fn();
-        listeners.push({ event, unlisten, resolve: () => resolve(unlisten) });
+        listeners.push({ event, deliver, unlisten, resolve: () => resolve(unlisten) });
       }),
   ),
   emit: vi.fn(async () => undefined),
@@ -80,6 +86,122 @@ describe("Today view lifecycle", () => {
     cleanup();
     vi.useRealTimers();
     vi.clearAllMocks();
+  });
+
+  it("clears the open detail and reloads the selected period when activity policy changes", async () => {
+    const status = {
+      supported: true,
+      settings: { enabled: true, ignoredApps: [] },
+      state: { kind: "active" },
+    };
+    let allowed = true;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "activity_status") return status;
+      if (cmd === "activity_timeline")
+        return allowed ? readyTimeline : { ...readyTimeline, sessions: [] };
+      if (cmd === "activity_timeline_session")
+        return {
+          session: readyTimeline.sessions[0],
+          windows: [],
+          textExcerpt: "example before exclusion",
+        };
+    });
+    render(<ActivityTimelineView />);
+    await screen.findByText("No activity saved yet");
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    fireEvent.click(screen.getAllByText("Visual Studio Code")[0]);
+    expect(await screen.findByText("example before exclusion")).toBeInTheDocument();
+    const listener = listeners.find((l) => l.event === ACTIVITY_STATE_EVENT);
+    allowed = false;
+    act(() =>
+      listener?.deliver({
+        payload: { ...status, settings: { enabled: true, ignoredApps: ["Visual Studio Code"] } },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("example before exclusion")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Visual Studio Code")).toBeNull());
+  });
+  it("precision shows one live capture warning and opens the missing permission from Today", async () => {
+    const status = {
+      supported: true,
+      settings: { enabled: true, captureLevel: "intelligent" },
+      state: { kind: "needsPermissions", missing: ["screenRecording"] },
+      permissions: { accessibility: "granted", screenRecording: "denied" },
+      reason: "permissions",
+      lastStoredAt: new Date(now - 60000).toISOString(),
+      effectiveLevel: null,
+      coverage: { eligibleMs: 100000, basicMs: 60000, contextualMs: 55000, contentMs: 40000 },
+    };
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "activity_status" ? status : cmd === "activity_timeline" ? readyTimeline : undefined,
+    );
+    render(<ActivityTimelineView />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Screen recording/);
+    expect(screen.getByText(/Basic 60%.*Content 40%/)).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open System Settings for Screen recording" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("open_privacy_settings", {
+      request: { pane: "screenRecording" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(screen.queryByText(/Basic 60%/)).not.toBeInTheDocument());
+  });
+  it("keeps the same alert across heartbeats, recovers, then reports the next stall", async () => {
+    const status = {
+      supported: true,
+      settings: { enabled: true },
+      state: { kind: "error", message: "private debug detail" },
+      reason: "stalled",
+      coverage: { eligibleMs: 0, basicMs: 0, contextualMs: 0, contentMs: 0 },
+    };
+    const navigate = vi.fn();
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "activity_status" ? status : cmd === "activity_timeline" ? readyTimeline : undefined,
+    );
+    render(<ActivityTimelineView onNavigateToSettings={navigate} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("60 seconds");
+    expect(screen.queryByText(/private debug detail/)).not.toBeInTheDocument();
+    expect(screen.getByText("No eligible time today")).toBeInTheDocument();
+    const observer = listeners.find((l) => l.event === ACTIVITY_STATE_EVENT);
+    act(() => observer?.deliver({ payload: { ...status, lastTickAt: new Date().toISOString() } }));
+    expect(screen.getByRole("alert")).toBe(alert);
+    fireEvent.click(screen.getByRole("button", { name: /settings/i }));
+    expect(navigate).toHaveBeenCalledWith("activity");
+    act(() =>
+      observer?.deliver({
+        payload: {
+          ...status,
+          state: { kind: "active" },
+          effectiveLevel: "basic",
+          reason: "active",
+        },
+      }),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/Current level.*Basic/)).toBeInTheDocument();
+    act(() => observer?.deliver({ payload: status }));
+    expect(screen.getByRole("alert")).toHaveTextContent("60 seconds");
+  });
+
+  it("shows today's last valid capture even when the timeline read is unavailable", async () => {
+    const status = {
+      supported: true,
+      settings: { enabled: true },
+      state: { kind: "keyMissing" },
+      lastStoredAt: new Date().toISOString(),
+    };
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "activity_status"
+        ? status
+        : cmd === "activity_timeline"
+          ? { ...readyTimeline, availability: "keyMissing", sessions: [] }
+          : undefined,
+    );
+    render(<ActivityTimelineView />);
+    expect(await screen.findByText(/Last saved/)).toBeInTheDocument();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
   it("drops a timeline listener that registers after the view unmounted", async () => {

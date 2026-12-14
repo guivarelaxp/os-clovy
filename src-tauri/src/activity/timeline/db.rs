@@ -15,6 +15,9 @@ use sqlx_sqlite::{SqliteConnection, SqliteRow};
 use super::builder::{BuilderState, GapKind, GapRecord, OpenSession, TimelineEvent, WindowSeen};
 use super::categorize::{categorize, Category, SessionEvidence, WindowSample};
 use super::context::ContextKind;
+use super::stats::{Evidence, ParallelInterval, Span};
+use crate::activity::settings::ActivitySettings;
+use crate::activity::store::parse_time;
 use crate::activity::store::{
     advance_cursor_on, timestamp, ActivityStore, PauseReason, StoreError, TIMELINE_CONSUMER,
 };
@@ -28,7 +31,7 @@ const DOC_BODY_LIMIT: usize = 32_000;
 const EVIDENCE_TEXT_LIMIT: usize = 20_000;
 const EVIDENCE_WINDOWS: i64 = 50;
 const EVIDENCE_DOCS: i64 = 40;
-const DETAIL_WINDOWS: i64 = 20;
+pub(crate) const DETAIL_WINDOWS: i64 = 20;
 const EXCERPT_CHARS: usize = 1500;
 
 /// A recording interval (meeting audio) from the main database.
@@ -49,6 +52,8 @@ pub struct OpenDoc {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EtlState {
+    #[serde(skip)]
+    pub removal_revision: i64,
     pub builder: BuilderState,
     /// `timeline_sessions.id` of `builder.open`.
     pub open_row_id: Option<i64>,
@@ -156,16 +161,18 @@ fn merged_body(existing: &str, text: &str) -> Option<String> {
 }
 
 pub async fn load_state(store: &ActivityStore) -> Result<EtlState, StoreError> {
-    let row = query("SELECT state_json FROM timeline_state WHERE id = 1")
+    let row = query("SELECT (SELECT state_json FROM timeline_state WHERE id=1),coalesce(max(revision),0) FROM activity_removals")
         .fetch_optional(store.pool())
         .await?;
-    Ok(match row {
-        Some(row) => serde_json::from_str(row.get::<&str, _>(0)).unwrap_or_else(|error| {
+    let mut state: EtlState = match row.as_ref().and_then(|r| r.get::<Option<&str>, _>(0)) {
+        Some(raw) => serde_json::from_str(raw).unwrap_or_else(|error| {
             tracing::warn!(%error, "activity timeline: unreadable ETL state, starting over");
             EtlState::default()
         }),
         None => EtlState::default(),
-    })
+    };
+    state.removal_revision = row.map_or(0, |r| r.get(1));
+    Ok(state)
 }
 
 async fn save_state(conn: &mut SqliteConnection, state: &EtlState) -> Result<(), StoreError> {
@@ -219,6 +226,15 @@ pub async fn persist_batch(
     cursor: Option<(i64, DateTime<Utc>)>,
 ) -> Result<(), StoreError> {
     let mut tx = store.pool().begin_with("BEGIN IMMEDIATE").await?;
+    let revision: i64 = query("SELECT coalesce(max(revision),0) FROM activity_removals")
+        .fetch_one(&mut *tx)
+        .await?
+        .get(0);
+    if revision != state.removal_revision {
+        return Err(StoreError::Io(std::io::Error::other(
+            "Activity changed during processing",
+        )));
+    }
     let mut pending = None;
     for event in events {
         apply(&mut tx, state, event, meetings, &mut pending).await?;
@@ -310,10 +326,18 @@ async fn insert_gap(conn: &mut SqliteConnection, gap: &GapRecord) -> Result<(), 
     .bind(timestamp(gap.started_at))
     .bind(timestamp(gap.ended_at))
     .bind((gap.ended_at - gap.started_at).num_milliseconds())
-    .bind(gap.kind.as_db())
+    // Preserve the original CHECK constraint for readers of schema 2.
+    .bind(match gap.kind {
+        GapKind::Paused | GapKind::Idle => gap.kind.as_db(),
+        _ => "sleep",
+    })
     .bind(gap.pause_reason.map(PauseReason::as_str))
     .execute(&mut *conn)
     .await?;
+    query("INSERT INTO timeline_gap_evidence(gap_id,kind) VALUES(last_insert_rowid(),?)")
+        .bind(gap.kind.as_db())
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -507,7 +531,13 @@ async fn update_session(
     .bind(i64::from(session.frame_count))
     .bind(i64::from(session.idle_frame_count))
     .bind(status)
-    .bind(category.as_db())
+    // The old category CHECK cannot encode Unknown. Confidence below the
+    // floor disambiguates this compatibility value on both old and new rows.
+    .bind(if category == Category::Unknown {
+        "idle_personal"
+    } else {
+        category.as_db()
+    })
     .bind(f64::from(confidence))
     .bind(meeting_audio)
     .bind(row_id)
@@ -519,8 +549,8 @@ async fn update_session(
 const SESSION_COLUMNS: &str = "s.id, s.app_name, s.bundle_id, s.context_kind, s.context,
     s.started_at, s.ended_at, s.duration_ms, s.status, s.category, s.confidence,
     (SELECT w.window_title FROM timeline_session_windows w
-      WHERE w.session_id = s.id AND w.window_title <> ''
-      ORDER BY w.frame_count DESC LIMIT 1)";
+      WHERE w.session_id = s.id AND w.window_title <> '' AND w.rowid<=?
+      ORDER BY w.frame_count DESC,w.first_seen_at,w.rowid LIMIT 1)";
 
 fn session_dto(row: &SqliteRow) -> TimelineSessionDto {
     TimelineSessionDto {
@@ -533,7 +563,11 @@ fn session_dto(row: &SqliteRow) -> TimelineSessionDto {
         ended_at: row.get(6),
         duration_ms: row.get(7),
         active: row.get::<&str, _>(8) == "active",
-        category: Category::from_db(row.get::<&str, _>(9)),
+        category: if row.get::<f64, _>(10) < f64::from(super::categorize::CONFIDENCE_FLOOR) {
+            Category::Unknown
+        } else {
+            Category::from_db(row.get::<&str, _>(9))
+        },
         confidence: row.get(10),
         window_title: row.get(11),
     }
@@ -551,16 +585,28 @@ fn gap_dto(row: &SqliteRow) -> TimelineGapDto {
     }
 }
 
-/// Sessions overlapping `[from, to)`, oldest first.
+#[cfg(test)]
 pub async fn sessions_between(
     store: &ActivityStore,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> Result<Vec<TimelineSessionDto>, StoreError> {
+    sessions_through(store, from, to, super::agent_tools::pages::Cut::LIVE).await
+}
+
+/// Sessions overlapping `[from, to)`, oldest first, bounded before the title lookup.
+pub(super) async fn sessions_through(
+    store: &ActivityStore,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    cut: super::agent_tools::pages::Cut,
+) -> Result<Vec<TimelineSessionDto>, StoreError> {
     let rows = query(&format!(
         "SELECT {SESSION_COLUMNS} FROM timeline_sessions s
-         WHERE s.started_at < ? AND s.ended_at > ? ORDER BY s.started_at, s.id"
+         WHERE s.id<=? AND s.started_at < ? AND s.ended_at > ? ORDER BY s.started_at, s.id"
     ))
+    .bind(cut.windows)
+    .bind(cut.sessions)
     .bind(timestamp(to))
     .bind(timestamp(from))
     .fetch_all(store.pool())
@@ -575,7 +621,7 @@ pub async fn gaps_between(
     to: DateTime<Utc>,
 ) -> Result<Vec<TimelineGapDto>, StoreError> {
     let rows = query(
-        "SELECT id, started_at, ended_at, duration_ms, kind, pause_reason FROM timeline_gaps
+        "SELECT id, started_at, ended_at, duration_ms, COALESCE((SELECT kind FROM timeline_gap_evidence WHERE gap_id=timeline_gaps.id), kind), pause_reason FROM timeline_gaps
          WHERE started_at < ? AND ended_at > ? ORDER BY started_at, id",
     )
     .bind(timestamp(to))
@@ -589,9 +635,17 @@ pub async fn session_detail(
     store: &ActivityStore,
     id: i64,
 ) -> Result<Option<TimelineSessionDetailDto>, StoreError> {
+    session_detail_at(store, id, None).await
+}
+pub(super) async fn session_detail_at(
+    store: &ActivityStore,
+    id: i64,
+    cut: Option<super::agent_tools::pages::Cut>,
+) -> Result<Option<TimelineSessionDetailDto>, StoreError> {
     let Some(row) = query(&format!(
         "SELECT {SESSION_COLUMNS} FROM timeline_sessions s WHERE s.id = ?"
     ))
+    .bind(cut.map_or(i64::MAX, |c| c.windows))
     .bind(id)
     .fetch_optional(store.pool())
     .await?
@@ -601,11 +655,12 @@ pub async fn session_detail(
     let session = session_dto(&row);
     let windows = query(
         "SELECT window_title, browser_url, first_seen_at, last_seen_at, frame_count
-         FROM timeline_session_windows WHERE session_id = ?
-         ORDER BY frame_count DESC, first_seen_at LIMIT ?",
+         FROM timeline_session_windows WHERE session_id = ? AND rowid<=?
+         ORDER BY frame_count DESC, first_seen_at, rowid LIMIT ?",
     )
     .bind(id)
-    .bind(DETAIL_WINDOWS)
+    .bind(cut.map_or(i64::MAX, |c| c.windows))
+    .bind(if cut.is_some() { -1 } else { DETAIL_WINDOWS })
     .fetch_all(store.pool())
     .await?
     .iter()
@@ -623,13 +678,20 @@ pub async fn session_detail(
             (SELECT search_rowid_first FROM timeline_sessions WHERE id = ?1)
             AND (SELECT search_rowid_last FROM timeline_sessions WHERE id = ?1)
            AND session_id = ?1 AND body <> ''
-         ORDER BY length(body) DESC LIMIT 1",
+         AND rowid<=?2 ORDER BY length(body) DESC,rowid LIMIT 1",
     )
     .bind(id)
+    .bind(cut.map_or(i64::MAX, |c| c.search))
     .fetch_optional(store.pool())
     .await?
     .map(|row| row.get::<String, _>(0))
-    .map(|body| body.chars().take(EXCERPT_CHARS).collect::<String>())
+    .map(|body| {
+        if cut.is_none() {
+            body.chars().take(EXCERPT_CHARS).collect::<String>()
+        } else {
+            body
+        }
+    })
     .and_then(non_empty);
     Ok(Some(TimelineSessionDetailDto {
         session,
@@ -674,6 +736,26 @@ pub async fn search(
     limit: u32,
     offset: u32,
 ) -> Result<Vec<TimelineSearchResultDto>, StoreError> {
+    search_retained(
+        store,
+        input,
+        (from, to),
+        limit,
+        offset,
+        DateTime::UNIX_EPOCH,
+        super::agent_tools::pages::Cut::LIVE,
+    )
+    .await
+}
+pub(super) async fn search_retained(
+    store: &ActivityStore,
+    input: &str,
+    (from, to): Interval,
+    limit: u32,
+    offset: u32,
+    floor: DateTime<Utc>,
+    cut: super::agent_tools::pages::Cut,
+) -> Result<Vec<TimelineSearchResultDto>, StoreError> {
     let Some(expression) = fts_query(input) else {
         return Ok(Vec::new());
     };
@@ -684,14 +766,16 @@ pub async fn search(
                 s.app_name, s.bundle_id,
                 CASE WHEN s.context_kind = 'domain' THEN s.context END
          FROM timeline_search JOIN timeline_sessions s ON s.id = timeline_search.session_id
-         WHERE timeline_search MATCH ?
+         WHERE timeline_search MATCH ? AND s.started_at>=?
            AND timeline_search.seen_at >= ? AND timeline_search.seen_at < ?
-         ORDER BY bm25(timeline_search), timeline_search.seen_at DESC
+         AND timeline_search.rowid<=? AND s.id<=? ORDER BY bm25(timeline_search), timeline_search.seen_at DESC,timeline_search.rowid
          LIMIT ? OFFSET ?",
     )
     .bind(expression)
+    .bind(timestamp(floor))
     .bind(timestamp(from))
     .bind(timestamp(to))
+    .bind(cut.search).bind(cut.sessions)
     .bind(i64::from(limit))
     .bind(i64::from(offset))
     .fetch_all(store.pool())
@@ -711,45 +795,248 @@ pub async fn search(
         .collect())
 }
 
-/// Debug export sections: the timeline tables, newest rows first.
-pub async fn debug_sections(
-    store: &ActivityStore,
-    limit: u32,
-) -> Result<serde_json::Map<String, serde_json::Value>, StoreError> {
-    let sessions: Vec<TimelineSessionDto> = query(&format!(
-        "SELECT {SESSION_COLUMNS} FROM timeline_sessions s ORDER BY s.id DESC LIMIT ?"
-    ))
-    .bind(i64::from(limit))
-    .fetch_all(store.pool())
-    .await?
-    .iter()
-    .map(session_dto)
-    .collect();
-    let gaps: Vec<TimelineGapDto> = query(
-        "SELECT id, started_at, ended_at, duration_ms, kind, pause_reason FROM timeline_gaps
-         ORDER BY id DESC LIMIT ?",
-    )
-    .bind(i64::from(limit))
-    .fetch_all(store.pool())
-    .await?
-    .iter()
-    .map(gap_dto)
-    .collect();
-    let documents: i64 = query("SELECT count(*) FROM timeline_search")
-        .fetch_one(store.pool())
-        .await?
-        .get(0);
-    let state = load_state(store).await?;
-    let mut sections = serde_json::Map::new();
-    sections.insert("timelineSessions".into(), json(&sessions));
-    sections.insert("timelineGaps".into(), json(&gaps));
-    sections.insert("timelineSearchDocuments".into(), documents.into());
-    sections.insert("timelineState".into(), json(&state));
-    Ok(sections)
+fn append(runs: &mut Vec<Span>, span: Span) {
+    if let Some(last) = runs
+        .last_mut()
+        .filter(|last| last.0 <= span.0 && last.1 >= span.0)
+    {
+        last.1 = last.1.max(span.1);
+    } else {
+        runs.push(span);
+    }
 }
 
-fn json<T: Serialize>(value: &T) -> serde_json::Value {
-    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+/// Read numerical evidence only, in capture order and no farther than the
+/// committed timeline cursor. Extend the query past the end to settle a
+/// provisional last interaction even across a local midnight.
+pub(super) async fn presence(
+    store: &ActivityStore,
+    range: Interval,
+    now: DateTime<Utc>,
+    limit: u32,
+    cursor: i64,
+    inputs_through: i64,
+    e: &mut Evidence,
+) -> Result<(), StoreError> {
+    use futures_util::TryStreamExt;
+    let threshold = Duration::minutes(i64::from(limit.clamp(1, 60)));
+    let from = range.0 - Duration::seconds(3);
+    let to = now.min(range.1 + threshold + Duration::seconds(4));
+    let events=query("SELECT occurred_at FROM input_events WHERE occurred_at>=? AND occurred_at<? AND kind IN ('click','key') AND id<=? ORDER BY occurred_at")
+        .bind(timestamp(from)).bind(timestamp(to)).bind(inputs_through).fetch_all(store.pool()).await?;
+    let inputs: Vec<_> = events
+        .iter()
+        .filter_map(|r| parse_time(r.get(0)).map(|t| t.timestamp_millis()))
+        .collect();
+    let mut rows=query("SELECT captured_at,input_idle_ms,text_id,
+        (lower(window_title) LIKE '%.pdf%' OR lower(browser_url) LIKE '%/docs/%' OR lower(window_title) LIKE '%documentation%'),
+        (lower(window_title) LIKE '%build progress%' OR lower(window_title) LIKE '%deployment status%')
+        FROM frames WHERE captured_at>=? AND captured_at<? AND id<=? ORDER BY captured_at,id")
+        .bind(timestamp(from)).bind(timestamp(to)).bind(cursor).fetch(store.pool());
+    let mut previous = None;
+    let mut rollback = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        let Some(time) = parse_time(row.get(0)) else {
+            continue;
+        };
+        let at = time.timestamp_millis();
+        let idle: Option<i64> = row.get(1);
+        let text: Option<i64> = row.get(2);
+        let stable = previous.is_some_and(|(t, id)| at - t <= 3000 && text == id);
+        previous = Some((at, text));
+        let event = inputs
+            .partition_point(|&i| i <= at)
+            .checked_sub(1)
+            .map(|idx| inputs[idx]);
+        let system = idle.filter(|v| *v >= 0).map(|idle| at.saturating_sub(idle));
+        let Some(last) = system.into_iter().chain(event).max() else {
+            continue;
+        };
+        let elapsed = at.saturating_sub(last);
+        let sample = (at, at + 2000);
+        if elapsed >= threshold.num_milliseconds() {
+            // Roll back the trailing tick/grace period, not earlier observed input.
+            append(&mut rollback, (last, at));
+        } else if elapsed <= 3000 {
+            append(&mut e.interaction, sample);
+        } else if stable && row.get::<Option<bool>, _>(3) == Some(true) {
+            append(&mut e.reading, sample);
+        } else if stable && row.get::<Option<bool>, _>(4) == Some(true) {
+            append(&mut e.supervision, sample);
+        }
+    }
+    e.interaction = super::stats::subtract(&e.interaction, &super::stats::union(rollback));
+    Ok(())
+}
+
+fn gap(start: i64, end: i64, reason: &str, ongoing: bool) -> Option<TimelineGapDto> {
+    let pause = pause_reason_from_db(Some(reason));
+    let kind = match reason {
+        "locked" => GapKind::Locked,
+        "sleep" => GapKind::Sleep,
+        "permissions" => GapKind::Permissions,
+        "excluded" => GapKind::Excluded,
+        "off" => GapKind::Off,
+        "storage" | "stalled" | "key" | "unavailable" => GapKind::Error,
+        _ if pause.is_some() => GapKind::Paused,
+        _ => GapKind::Unknown,
+    };
+    Some(TimelineGapDto {
+        id: -start,
+        started_at: timestamp(DateTime::from_timestamp_millis(start)?),
+        ended_at: timestamp(DateTime::from_timestamp_millis(end)?),
+        duration_ms: end - start,
+        kind,
+        pause_reason: pause,
+        ongoing,
+    })
+}
+
+pub(super) async fn capture_evidence(
+    store: &ActivityStore,
+    range: Interval,
+    now: DateTime<Utc>,
+    e: &mut Evidence,
+    gaps: &mut Vec<TimelineGapDto>,
+    maximum: i64,
+) -> Result<(), StoreError> {
+    let start = range.0.timestamp_millis();
+    let end = range.1.timestamp_millis();
+    let rows=query("SELECT start_ms,end_ms,reason,level,content,id=(SELECT MAX(id) FROM capture_intervals WHERE id<=?3)
+        FROM capture_intervals WHERE id<=?3 AND source='local' AND (end_ms>=?1 OR (level IS NULL AND id=(SELECT MAX(id) FROM capture_intervals WHERE id<=?3))) AND start_ms<?2 ORDER BY start_ms,id")
+        .bind(start).bind(end).bind(maximum).fetch_all(store.pool()).await?;
+    let mut diagnoses = Vec::new();
+    for row in rows {
+        let a = row.get::<i64, _>(0).max(start);
+        let reason: &str = row.get(2);
+        let level: Option<&str> = row.get(3);
+        let open = row.get::<bool, _>(5) && level.is_none() && reason != "clock";
+        let b = if open {
+            end
+        } else {
+            row.get::<i64, _>(1).min(end)
+        };
+        if a >= b {
+            continue;
+        }
+        let run = (a, b);
+        if let Some(level) = level {
+            e.local.push(run);
+            if matches!(level, "contextual" | "intelligent") {
+                e.contextual.push(run);
+            }
+            if level == "intelligent" && row.get::<bool, _>(4) {
+                e.content.push(run);
+            }
+        } else {
+            if matches!(
+                reason,
+                "permissions" | "storage" | "key" | "stalled" | "unavailable" | "low_disk"
+            ) {
+                e.failures.push(run);
+            }
+            if pause_reason_from_db(Some(reason)).is_some() {
+                e.pauses.push(run);
+            }
+            if let Some(g) = gap(a, b, reason, open && range.1 == now) {
+                diagnoses.push(g);
+            }
+        }
+    }
+    for p in super::etl::pause_spans(store, range.0, range.1).await? {
+        let a = p.started_at.timestamp_millis().max(start);
+        let b = p.ended_at.unwrap_or(range.1).timestamp_millis().min(end);
+        if a >= b {
+            continue;
+        }
+        e.pauses.push((a, b));
+        if p.reason == PauseReason::LowDisk {
+            e.failures.push((a, b));
+        }
+        if let Some(g) = gap(
+            a,
+            b,
+            p.reason.as_str(),
+            p.ended_at.is_none() && range.1 == now,
+        ) {
+            diagnoses.push(g);
+        }
+    }
+    // Exact observations take precedence over inferred gaps; keep any
+    // remaining pieces as unknown rather than spreading a pause by majority.
+    let mut covered = Vec::new();
+    let mut result = Vec::new();
+    let mut inferred = std::mem::take(gaps);
+    for mut item in diagnoses.into_iter().chain(inferred.drain(..).map(|mut g| {
+        if g.kind == GapKind::Paused && !e.pauses.is_empty() {
+            g.kind = GapKind::Unknown;
+            g.pause_reason = None;
+        }
+        g
+    })) {
+        let Some((lo, hi)) = super::stats::span(&item.started_at, &item.ended_at) else {
+            continue;
+        };
+        let run = (lo.max(start), hi.min(end));
+        if run.0 >= run.1 {
+            continue;
+        }
+        let parts = super::stats::subtract(&[run], &covered);
+        if parts.is_empty() {
+            continue;
+        }
+        for (a, b) in parts {
+            item.started_at = timestamp(DateTime::from_timestamp_millis(a).unwrap());
+            item.ended_at = timestamp(DateTime::from_timestamp_millis(b).unwrap());
+            item.duration_ms = b - a;
+            let mut piece = item.clone();
+            piece.ongoing &= b == end;
+            result.push(piece);
+        }
+        if covered.last().is_some_and(|last| last.1 > run.0) {
+            covered.push(run);
+            covered = super::stats::union(covered);
+        } else {
+            append(&mut covered, run);
+        }
+    }
+    result.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+    *gaps = result;
+    Ok(())
+}
+
+pub(super) async fn parallel_evidence(
+    store: &ActivityStore,
+    settings: &ActivitySettings,
+    range: Interval,
+    through: i64,
+    e: &mut Evidence,
+) -> Result<(), StoreError> {
+    if !settings.audio_activity && !settings.window_visibility {
+        return Ok(());
+    }
+    let rows=query("SELECT start_ms,end_ms,app_name,bundle_id,signal,state FROM parallel_intervals WHERE end_ms>=? AND start_ms<? AND id<=? ORDER BY start_ms,id")
+        .bind(range.0.timestamp_millis()).bind(range.1.timestamp_millis()).bind(through).fetch_all(store.pool()).await?;
+    for row in rows {
+        let app_name: String = row.get(2);
+        let signal: String = row.get(4);
+        if !(if signal == "visibility" {
+            settings.window_visibility
+        } else {
+            settings.audio_activity
+        }) || super::session_excluded(&app_name, Some(row.get(3)), None, None, settings)
+        {
+            continue;
+        }
+        e.parallel.push(ParallelInterval {
+            app_name,
+            signal,
+            state: row.get(5),
+            start_ms: row.get(0),
+            end_ms: row.get(1),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

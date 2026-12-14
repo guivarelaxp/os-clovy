@@ -62,7 +62,7 @@ const HINT_DISMISSED_KEY = "os-clovy:dictation-hint-dismissed";
 
 // The card only surfaces once someone has clearly adopted dictation, so we
 // never stack setup suggestions on a newcomer who's still learning the gesture.
-// Note: history is the last 7 days (capped at 200), so this is a recent-usage
+// History follows this profile’s retention (capped at 200), so this is a recent-usage
 // signal, not a lifetime count.
 const MIN_DICTATIONS_FOR_HINT = 10;
 
@@ -82,6 +82,8 @@ export function DictationHistoryView({ onNavigateToSettings }: DictationHistoryV
   const locale = useLocale();
   const [allItems, setItems] = useState<DictationHistoryItemDto[]>([]);
   const [retentionDays, setRetentionDays] = useState(7);
+  const [availableFrom, setAvailableFrom] = useState<string>();
+  const generation = useRef(0);
   const [query, setQuery] = useState("");
   const [loadingState, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -98,34 +100,52 @@ export function DictationHistoryView({ onNavigateToSettings }: DictationHistoryV
   const [pendingDelete, setPendingDelete] = useState<DictationHistoryItemDto | null>(null);
   const capabilities = useDictationCapabilities();
   const dictationAvailable = capabilities.available;
-  useClovyDataChanged("dictations", async (_change, isCurrent) => {
+  const loadHistory = useCallback(async (current: () => boolean = () => true) => {
+    const request = ++generation.current;
     try {
       const response = await listDictationHistory();
-      if (!isCurrent()) return;
+      if (!current() || request !== generation.current) return;
       setItems(response.items);
       setRetentionDays(response.retentionDays);
-      setError(null);
-    } catch (caught) {
-      if (isCurrent()) setError(messageFromError(caught));
-    }
-  });
-
-  const loadHistory = useCallback(async () => {
-    try {
-      const response = await listDictationHistory();
-      setItems(response.items);
-      setRetentionDays(response.retentionDays);
+      setAvailableFrom(response.availableFrom);
       setError(null);
     } catch (err) {
-      setError(messageFromError(err));
+      if (current() && request === generation.current) setError(messageFromError(err));
     } finally {
-      setLoading(false);
+      if (current() && request === generation.current) setLoading(false);
     }
   }, []);
-
+  useClovyDataChanged("dictations", (change, current) => {
+    if (change.deleted) {
+      setItems([]);
+      setPendingDelete(null);
+      setCopiedId(null);
+      setAvailableFrom(undefined);
+    }
+    return loadHistory(current);
+  });
   useEffect(() => {
     void loadHistory();
+    return () => {
+      generation.current++;
+    };
   }, [loadHistory]);
+  useEffect(() => {
+    if (!availableFrom || !allItems.length) return;
+    const expires =
+      Math.min(...allItems.map((i) => Date.parse(i.createdAt))) + retentionDays * 86400000;
+    const timer = window.setTimeout(
+      () => {
+        setItems((old) =>
+          old.filter((i) => Date.parse(i.createdAt) + retentionDays * 86400000 > Date.now()),
+        );
+        setPendingDelete(null);
+        void loadHistory();
+      },
+      Math.min(2147483647, Math.max(1000, expires - Date.now() + 1)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [allItems, retentionDays, availableFrom, loadHistory]);
 
   useEffect(() => {
     dictationSettings()
@@ -237,7 +257,14 @@ export function DictationHistoryView({ onNavigateToSettings }: DictationHistoryV
             {items.length > 0 ? <span className="folders-count">{items.length}</span> : null}
           </h1>
           <p className="folders-subtitle">
-            {t("recorder.dictation.subtitle", { count: retentionDays })}
+            {t("recorder.dictation.subtitle", { count: retentionDays })}{" "}
+            {availableFrom &&
+              t("activity.retention.since", {
+                date: new Intl.DateTimeFormat(locale, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                }).format(new Date(availableFrom)),
+              })}
           </p>
         </div>
         {/* Shortcuts live in the header whenever there's history; newcomers

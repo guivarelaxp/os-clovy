@@ -325,6 +325,11 @@ impl Clipboard {
         }
     }
 
+    pub(crate) fn discard(&mut self) {
+        self.reap_pending_response();
+        self.sequence_state
+            .mark_completed(unsafe { GetClipboardSequenceNumber() });
+    }
     /// Retrieves the general clipboard text if the sequence number has advanced
     /// since the previous inspection, unless the clipboard declares concealed or
     /// transient formats used by password managers.

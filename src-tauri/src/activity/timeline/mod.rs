@@ -9,6 +9,7 @@
 //! (one pass), `agent_tools` (`search_activity`, `get_activity_timeline`).
 
 pub mod agent_tools;
+pub mod blocks;
 pub mod builder;
 pub mod categorize;
 pub mod context;
@@ -32,7 +33,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use super::engine::ActivityShared;
 use super::filter::{app_is_ignored, url_matches_domains};
 use super::schedule::{CaptureState, StoreStatus};
-use super::settings::ActivitySettings;
+use super::settings::{ActivitySettings, Layer};
 use super::store::{parse_time, timestamp, ActivityStore, StoreError, TIMELINE_CONSUMER};
 use super::{ActivityRuntime, ActivityState};
 use crate::domain::types::AppError;
@@ -73,6 +74,10 @@ pub enum Availability {
 /// Sessions, gaps, and stats of a range after exclusions and retention.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TimelineView {
+    // Earlier context within a session may carry across a report boundary,
+    // but evidence below the retention cutoff cannot seed a new attribution.
+    pub(crate) evidence_floor: DateTime<Utc>,
+    pub report: stats::ActivityReport,
     pub sessions: Vec<TimelineSessionDto>,
     pub gaps: Vec<TimelineGapDto>,
     pub stats: TimelineStatsDto,
@@ -81,6 +86,7 @@ pub struct TimelineView {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityTimelineDto {
+    pub report: Option<stats::ActivityReport>,
     pub availability: Availability,
     pub message: Option<String>,
     pub capture_enabled: bool,
@@ -136,7 +142,7 @@ pub(crate) fn session_excluded(
 }
 
 pub(crate) fn retention_floor(settings: &ActivitySettings, now: DateTime<Utc>) -> DateTime<Utc> {
-    now - Duration::days(i64::from(settings.retention_days))
+    settings.detail_floor(now)
 }
 
 /// A session's detail as the "Today" view, the agent, and the MCP server may
@@ -149,15 +155,25 @@ pub(crate) async fn visible_session_detail(
     id: i64,
     now: DateTime<Utc>,
 ) -> Result<Option<TimelineSessionDetailDto>, StoreError> {
-    let Some(mut detail) = db::session_detail(store, id).await? else {
+    detail_at(store, settings, id, now, None).await
+}
+
+pub(crate) async fn detail_at(
+    store: &ActivityStore,
+    settings: &ActivitySettings,
+    id: i64,
+    now: DateTime<Utc>,
+    cut: Option<agent_tools::pages::Cut>,
+) -> Result<Option<TimelineSessionDetailDto>, StoreError> {
+    let Some(mut detail) = db::session_detail_at(store, id, cut).await? else {
         return Ok(None);
     };
     let session = &detail.session;
     let domain = (session.context_kind == Some(ContextKind::Domain))
         .then_some(session.context.as_deref())
         .flatten();
-    let expired =
-        parse_time(&session.ended_at).map_or(true, |ended| ended < retention_floor(settings, now));
+    let expired = parse_time(&session.started_at)
+        .map_or(true, |started| started < retention_floor(settings, now));
     if expired
         || session_excluded(
             &session.app_name,
@@ -180,7 +196,48 @@ pub(crate) async fn visible_session_detail(
     if detail.windows.len() != shown {
         detail.text_excerpt = None;
     }
+    let contextual = settings.capture_level >= super::settings::CaptureLevel::Contextual;
+    for w in &mut detail.windows {
+        w.browser_url = w
+            .browser_url
+            .as_deref()
+            .filter(|_| contextual && settings.capture_fields.url)
+            .and_then(|s| context::committed_url(s, false));
+        if !contextual || !settings.capture_fields.title {
+            w.window_title = None;
+        }
+    }
+    if settings.capture_level != super::settings::CaptureLevel::Intelligent
+        || !settings.capture_fields.text
+    {
+        detail.text_excerpt = None;
+    }
+    minimize_session(&mut detail.session, settings);
     Ok(Some(detail))
+}
+
+/// The live status uses the same interval algebra, without a history scan
+/// on every capture tick.
+pub(super) async fn capture_coverage(
+    store: &ActivityStore,
+    from: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<stats::Coverage, StoreError> {
+    let mut evidence = stats::Evidence::default();
+    let mut gaps = Vec::new();
+    db::capture_evidence(store, (from, now), now, &mut evidence, &mut gaps, i64::MAX).await?;
+    Ok(stats::aggregate(
+        (from, now),
+        stats::Scope {
+            sessions: &[],
+            gaps: &gaps,
+            evidence: &evidence,
+            now,
+            floor: from,
+        },
+        0,
+    )
+    .coverage)
 }
 
 pub async fn timeline_view(
@@ -190,43 +247,277 @@ pub async fn timeline_view(
     to: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<TimelineView, StoreError> {
-    let from = from.max(retention_floor(settings, now));
-    if to <= from {
-        return Ok(TimelineView::default());
+    timeline_with_meetings(store, settings, from, to, now, &[]).await
+}
+
+fn minimize_session(session: &mut TimelineSessionDto, settings: &ActivitySettings) {
+    let context = settings.capture_level >= super::settings::CaptureLevel::Contextual;
+    if !context || !settings.capture_fields.title {
+        session.window_title = None;
+    } else {
+        session.window_title = session.window_title.take().map(context::overview_label);
     }
-    let sessions: Vec<TimelineSessionDto> = db::sessions_between(store, from, to)
+    if session.context_kind == Some(ContextKind::Workspace) {
+        session.context = session.context.take().map(context::overview_label);
+    }
+    if !context
+        || match session.context_kind {
+            Some(ContextKind::Domain) => !settings.capture_fields.url,
+            Some(ContextKind::Workspace) => !settings.capture_fields.title,
+            None => false,
+        }
+    {
+        session.context_kind = None;
+        session.context = None;
+    }
+}
+
+pub(crate) async fn timeline_with_meetings(
+    store: &ActivityStore,
+    settings: &ActivitySettings,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+    meetings: &[Interval],
+) -> Result<TimelineView, StoreError> {
+    let reminder = blocks::settle(store, now).await?;
+    let revision = store.data_revision().await?;
+    let mut view = base_view(store, settings, from, to, now, meetings).await?;
+    super::rules::project(
+        store,
+        settings,
+        &mut view,
+        reminder,
+        &super::sources::Scope::new("installation"),
+        &[],
+    )
+    .await?;
+    if store.data_revision().await? != revision {
+        return Err(std::io::Error::other("Activity changed").into());
+    }
+    Ok(view)
+}
+
+pub(crate) async fn base_view(
+    store: &ActivityStore,
+    settings: &ActivitySettings,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+    meetings: &[Interval],
+) -> Result<TimelineView, StoreError> {
+    base_layer(
+        store,
+        settings,
+        (from, to),
+        now,
+        meetings,
+        Layer::Structured,
+        agent_tools::pages::Cut::LIVE,
+    )
+    .await
+}
+
+pub(crate) async fn summary_view(
+    store: &ActivityStore,
+    settings: &ActivitySettings,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+    layer: Layer,
+) -> Result<TimelineView, StoreError> {
+    let mut view = base_layer(
+        store,
+        settings,
+        (from, to),
+        now,
+        &[],
+        layer,
+        agent_tools::pages::Cut::LIVE,
+    )
+    .await?;
+    super::rules::project(
+        store,
+        settings,
+        &mut view,
+        false,
+        &super::sources::Scope::new("installation"),
+        &[],
+    )
+    .await?;
+    Ok(view)
+}
+
+pub(crate) async fn base_layer(
+    store: &ActivityStore,
+    settings: &ActivitySettings,
+    (from, to): Interval,
+    now: DateTime<Utc>,
+    meetings: &[Interval],
+    layer: Layer,
+    cut: agent_tools::pages::Cut,
+) -> Result<TimelineView, StoreError> {
+    let floor = settings.floor(layer, now);
+    let detail = retention_floor(settings, now).max(floor);
+    let range = (from.max(floor), to.min(now));
+    let mut sessions = Vec::new();
+    let mut gaps = Vec::new();
+    let mut evidence = stats::Evidence::default();
+    let cursor = store.processing_cursor(TIMELINE_CONSUMER).await?;
+    if range.0 < range.1 {
+        use sqlx::row::Row;
+        for row in sqlx::query::query(
+            "SELECT start_ms,end_ms FROM retained_spans WHERE policy=? AND end_ms>? AND start_ms<?",
+        )
+        .bind(settings.evidence_policy())
+        .bind(range.0.timestamp_millis())
+        .bind(range.1.timestamp_millis())
+        .fetch_all(store.pool())
         .await?
-        .into_iter()
-        .filter(|session| {
+        {
+            evidence.minimized.push((row.get(0), row.get(1)));
+        }
+        for row in sqlx::query::query(
+            "SELECT start_ms,end_ms FROM activity_removals WHERE end_ms>? AND start_ms<?",
+        )
+        .bind(range.0.timestamp_millis())
+        .bind(range.1.timestamp_millis())
+        .fetch_all(store.pool())
+        .await?
+        {
+            evidence.excluded.push((row.get(0), row.get(1)));
+        }
+        // Older or non-browser sessions can have a URL but no domain.
+        // Do not apply historical edits to a now-excluded window.
+        let mut excluded_ids = std::collections::HashSet::new();
+        if !settings.ignored_domains.is_empty() {
+            let windows = sqlx::query::query(
+                "SELECT DISTINCT w.session_id,w.browser_url FROM timeline_sessions s
+                 JOIN timeline_session_windows w ON w.session_id=s.id
+                 WHERE s.started_at<? AND s.ended_at>? AND w.browser_url<>''",
+            )
+            .bind(timestamp(range.1))
+            .bind(timestamp(range.0))
+            .fetch_all(store.pool())
+            .await?;
+            for row in windows {
+                if url_matches_domains(row.get(1), &settings.ignored_domains) {
+                    excluded_ids.insert(row.get::<i64, _>(0));
+                }
+            }
+        }
+        for mut session in db::sessions_through(store, range.0, range.1, cut).await? {
             let domain = (session.context_kind == Some(ContextKind::Domain))
                 .then_some(session.context.as_deref())
                 .flatten();
-            !session_excluded(
-                &session.app_name,
-                session.bundle_id.as_deref(),
-                domain,
-                None,
-                settings,
+            if excluded_ids.contains(&session.id)
+                || session_excluded(
+                    &session.app_name,
+                    session.bundle_id.as_deref(),
+                    domain,
+                    None,
+                    settings,
+                )
+            {
+                if let Some(run) = stats::span(&session.started_at, &session.ended_at) {
+                    evidence.excluded.push(run);
+                }
+                continue;
+            }
+            if parse_time(&session.started_at).map_or(true, |a| a < detail) {
+                if let Some(span) = stats::span(&session.started_at, &session.ended_at) {
+                    evidence.minimized.push(span);
+                }
+                continue;
+            }
+            session.duration_ms =
+                stats::clipped_ms(&session.started_at, &session.ended_at, range.0, range.1);
+            session.started_at = session.started_at.max(timestamp(range.0));
+            session.ended_at = session.ended_at.min(timestamp(range.1));
+            minimize_session(&mut session, settings);
+            sessions.push(session);
+        }
+        gaps = db::gaps_between(store, range.0, range.1).await?;
+        gaps.retain(|g| g.id <= cut.gaps);
+        if let Some(gap) = ongoing_gap(store, now).await? {
+            if gap.started_at < timestamp(range.1) && gap.ended_at > timestamp(range.0) {
+                gaps.push(gap);
+            }
+        }
+        db::capture_evidence(store, range, now, &mut evidence, &mut gaps, cut.capture).await?;
+        evidence.imported = super::exchange::batches::visible(
+            store,
+            settings,
+            (
+                range.0.max(detail).timestamp_millis(),
+                range.1.timestamp_millis(),
+            ),
+        )
+        .await?;
+        let live = (range.0.max(detail), range.1);
+        if live.0 < live.1 {
+            db::presence(
+                store,
+                live,
+                now,
+                settings.inactivity_minutes,
+                cursor.last_frame_id.min(cut.frames),
+                cut.inputs,
+                &mut evidence,
             )
-        })
-        .collect();
-    let mut gaps = db::gaps_between(store, from, to).await?;
-    if let Some(gap) = ongoing_gap(store, now).await? {
-        if gap.started_at < timestamp(to) && gap.ended_at > timestamp(from) {
-            gaps.push(gap);
+            .await?;
+            // A qualified, continuously sampled view can be read before the next
+            // interaction. Do not advance the persisted useful-frame cursor or
+            // bridge an interruption to make that provisional estimate.
+            if let Some(active) = sessions.iter_mut().find(|s| s.active) {
+                if let Some((a, b)) = stats::span(&active.started_at, &active.ended_at) {
+                    let mut through = b;
+                    for (lo, hi) in stats::union(
+                        [evidence.reading.clone(), evidence.supervision.clone()].concat(),
+                    ) {
+                        if lo <= through && through < hi && lo >= a {
+                            through = hi.min(range.1.timestamp_millis());
+                        }
+                    }
+                    if through > b {
+                        if let Some(end) = DateTime::from_timestamp_millis(through) {
+                            active.ended_at = timestamp(end);
+                            active.duration_ms = through - a;
+                        }
+                    }
+                }
+            }
+            db::parallel_evidence(store, settings, live, cut.parallel, &mut evidence).await?;
+            evidence.meetings = meetings
+                .iter()
+                .map(|(a, b)| (a.max(&detail).timestamp_millis(), b.timestamp_millis()))
+                .collect();
         }
     }
-    let stats = stats::day_stats(&sessions, &gaps, from, to);
+    let report = stats::aggregate(
+        (from, to),
+        stats::Scope {
+            sessions: &sessions,
+            gaps: &gaps,
+            evidence: &evidence,
+            now,
+            floor,
+        },
+        cursor.last_frame_id.min(cut.frames),
+    );
+    gaps.retain(|g| parse_time(&g.started_at).is_some_and(|start| start >= detail));
     Ok(TimelineView {
+        evidence_floor: detail,
         sessions,
         gaps,
-        stats,
+        stats: report.stats.clone(),
+        report,
     })
 }
 
 /// The gap going on now, when the timeline is caught up with capture (with a
 /// backlog, the last useful frame is not the latest activity).
-async fn ongoing_gap(
+pub(crate) async fn ongoing_gap(
     store: &ActivityStore,
     now: DateTime<Utc>,
 ) -> Result<Option<TimelineGapDto>, StoreError> {
@@ -235,7 +526,7 @@ async fn ongoing_gap(
         return Ok(None);
     }
     let state = db::load_state(store).await?;
-    let Some(last_useful) = state.builder.last_useful_at else {
+    let Some(last_useful) = state.builder.last_useful_at.or(state.builder.locked_since) else {
         return Ok(None);
     };
     let pauses = etl::pause_spans(store, last_useful, now).await?;
@@ -264,17 +555,44 @@ pub async fn search_view(
     limit: u32,
     now: DateTime<Utc>,
 ) -> Result<Vec<TimelineSearchResultDto>, StoreError> {
+    search_at(
+        store,
+        settings,
+        query,
+        (from, to),
+        limit,
+        now,
+        agent_tools::pages::Cut::LIVE,
+    )
+    .await
+}
+pub(crate) async fn search_at(
+    store: &ActivityStore,
+    settings: &ActivitySettings,
+    query: &str,
+    (from, to): (Option<DateTime<Utc>>, Option<DateTime<Utc>>),
+    limit: u32,
+    now: DateTime<Utc>,
+    cut: agent_tools::pages::Cut,
+) -> Result<Vec<TimelineSearchResultDto>, StoreError> {
     let floor = retention_floor(settings, now);
     let from = from.map_or(floor, |from| from.max(floor));
     let to = to.unwrap_or(now + Duration::days(1));
+    if settings.capture_level != super::settings::CaptureLevel::Intelligent
+        || !settings.capture_fields.text
+        || !settings.capture_fields.title
+        || !settings.capture_fields.url
+    {
+        return Ok(vec![]);
+    }
     if to <= from || limit == 0 {
         return Ok(Vec::new());
     }
-    let page = limit.saturating_mul(3).max(SEARCH_PAGE_MIN);
+    let page = limit.saturating_mul(3).clamp(SEARCH_PAGE_MIN, 300);
     let mut results = Vec::new();
     let mut offset = 0u32;
     loop {
-        let rows = db::search(store, query, from, to, page, offset).await?;
+        let rows = db::search_retained(store, query, (from, to), page, offset, floor, cut).await?;
         let fetched = rows.len();
         for row in rows {
             let excluded = session_excluded(
@@ -358,17 +676,32 @@ async fn meeting_intervals(app: &AppHandle, since: DateTime<Utc>) -> Vec<Interva
     let Ok(repositories) = crate::commands::repositories(app).await else {
         return Vec::new();
     };
+    recorded_meetings(
+        &repositories.pool,
+        &crate::commands::active_profile(app),
+        since,
+        Utc::now(),
+    )
+    .await
+}
+
+pub(crate) async fn recorded_meetings(
+    pool: &sqlx_sqlite::SqlitePool,
+    profile: &str,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Vec<Interval> {
     // `recording_sessions` stores RFC 3339 UTC with milliseconds.
     let since_text = since.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let rows = sqlx::query::query(
-        "SELECT started_at, ended_at FROM recording_sessions
-         WHERE ended_at IS NULL OR ended_at >= ?",
+        "SELECT r.started_at,r.ended_at FROM recording_sessions r JOIN notes n ON n.id=r.note_id
+         WHERE n.profile=? AND ((r.ended_at IS NULL AND r.status='recording') OR r.ended_at >= ?)",
     )
+    .bind(profile)
     .bind(since_text)
-    .fetch_all(&repositories.pool)
+    .fetch_all(pool)
     .await
     .unwrap_or_default();
-    let now = Utc::now();
     rows.iter()
         .filter_map(|row| {
             use sqlx::row::Row;
@@ -461,6 +794,9 @@ pub fn start(app: AppHandle, shared: Arc<ActivityShared>, data_dir: PathBuf) {
                     let _guard = PASS_LOCK.lock().await;
                     pass_locked(&app, &store, BACKGROUND_FRAMES).await
                 };
+                if let Err(error) = blocks::settle(&store, Utc::now()).await {
+                    tracing::warn!(%error,"intentional session update failed");
+                }
                 match result {
                     Ok(report) => backlog = !report.caught_up,
                     Err(error) => tracing::warn!(%error, "activity timeline pass failed"),
@@ -491,6 +827,7 @@ fn empty_timeline(
         sessions: Vec::new(),
         gaps: Vec::new(),
         stats: TimelineStatsDto::default(),
+        report: None,
     }
 }
 
@@ -518,7 +855,20 @@ pub async fn activity_timeline(
         }
     };
     refresh_before_read(&app, &store).await;
-    match timeline_view(&store, &settings, from, to, Utc::now()).await {
+    let now = Utc::now();
+    let profile = crate::commands::active_profile(&app);
+    let meetings = meeting_intervals(&app, from.max(retention_floor(&settings, now))).await;
+    match timeline_with_meetings(&store, &settings, from, to, now, &meetings).await {
+        Ok(_)
+            if settings != runtime.shared.settings()
+                || profile != crate::commands::active_profile(&app) =>
+        {
+            Ok(empty_timeline(
+                Availability::Ready,
+                None,
+                runtime.shared.settings().enabled,
+            ))
+        }
         Ok(view) => Ok(ActivityTimelineDto {
             availability: Availability::Ready,
             message: None,
@@ -526,6 +876,7 @@ pub async fn activity_timeline(
             sessions: view.sessions,
             gaps: view.gaps,
             stats: view.stats,
+            report: Some(view.report),
         }),
         Err(error) => Ok(empty_timeline(
             Availability::Error,
@@ -550,9 +901,16 @@ pub async fn activity_timeline_session(
     let StoreAccess::Open(store) = store_access(runtime).await else {
         return Err(missing());
     };
-    visible_session_detail(&store, &runtime.shared.settings(), request.id, Utc::now())
+    let settings = runtime.shared.settings();
+    let revision = store.data_revision().await.map_err(|_| missing())?;
+    let detail = visible_session_detail(&store, &settings, request.id, Utc::now())
         .await
-        .map_err(|error| AppError::new("activity_session_failed", error.to_string()))?
+        .map_err(|error| AppError::new("activity_session_failed", error.to_string()))?;
+    if store.data_revision().await.ok() != Some(revision) {
+        return Err(missing());
+    }
+    detail
+        .filter(|_| settings == runtime.shared.settings())
         .ok_or_else(missing)
 }
 
@@ -599,7 +957,11 @@ pub async fn activity_timeline_search(
     };
     refresh_before_read(&app, &store).await;
     let settings = runtime.shared.settings();
-    let results = search_view(
+    let revision = store
+        .data_revision()
+        .await
+        .map_err(|e| AppError::new("activity_search_failed", e.to_string()))?;
+    let mut results = search_view(
         &store,
         &settings,
         &request.query,
@@ -610,6 +972,9 @@ pub async fn activity_timeline_search(
     )
     .await
     .map_err(|error| AppError::new("activity_search_failed", error.to_string()))?;
+    if runtime.shared.settings() != settings || store.data_revision().await.ok() != Some(revision) {
+        results.clear()
+    }
     Ok(ActivityTimelineSearchDto {
         availability: Availability::Ready,
         results,
@@ -631,7 +996,7 @@ pub fn agent_tool_descriptors(app: &AppHandle) -> Vec<Value> {
 }
 
 /// The open store and the current settings for a tool call (agent or MCP
-/// server), after a bounded refresh. Refuses while capture is off.
+/// server), without forcing a write pass. Refuses while capture is off.
 pub(crate) async fn store_for_tools(
     app: &AppHandle,
 ) -> Result<(ActivityStore, ActivitySettings), AppError> {
@@ -652,8 +1017,15 @@ pub(crate) async fn store_for_tools(
             "The activity history is not available right now.",
         ));
     };
-    refresh_before_read(app, &store).await;
-    Ok((store, runtime.shared.settings()))
+    // MCP is read-only. The background ETL owns materialization.
+    let settings = runtime.shared.settings();
+    if !settings.enabled {
+        return Err(AppError::new(
+            "activity_capture_off",
+            "Activity capture is off.",
+        ));
+    }
+    Ok((store, settings))
 }
 
 /// Agent dispatch for `search_activity` / `get_activity_timeline`.
@@ -940,7 +1312,7 @@ mod view_tests {
     }
 
     #[tokio::test]
-    async fn an_open_manual_pause_counts_as_away_while_it_lasts() {
+    async fn an_open_manual_pause_is_separate_from_away() {
         let (_dir, store) = open_store().await;
         for index in 0..10 {
             frame(
@@ -966,7 +1338,11 @@ mod view_tests {
         assert!(gap.ongoing);
         assert_eq!(gap.kind, GapKind::Paused);
         assert_eq!(gap.pause_reason, Some(PauseReason::Manual));
-        assert_eq!(view.stats.away_ms, (now - at(14, 0, 20)).num_milliseconds());
+        assert_eq!(view.stats.away_ms, 0);
+        assert_eq!(
+            view.report.coverage.paused_ms,
+            (now - at(14, 0, 25)).num_milliseconds()
+        );
     }
 
     #[tokio::test]
@@ -1004,5 +1380,261 @@ mod view_tests {
                 .unwrap(),
             now + Duration::minutes(1)
         );
+    }
+    #[tokio::test]
+    async fn precision_dynamic_screen_is_not_an_interaction_and_cursor_resume_is_stable() {
+        let (_dir, store) = open_store().await;
+        let start = at(9, 0, 0);
+        let end = at(9, 12, 0);
+        for i in 0..360 {
+            store
+                .insert_frame(&NewFrame {
+                    captured_at: start + Duration::seconds(i * 2),
+                    app_name: "Editor".into(),
+                    bundle_id: None,
+                    window_title: Some("Automatic response".into()),
+                    browser_url: None,
+                    text: Some(format!("diff {i}")),
+                    text_source: TextSource::Accessibility,
+                    input_idle_ms: Some(i as u64 * 2000),
+                })
+                .await
+                .unwrap();
+        }
+        etl::run_pass_bounded(&store, end, &[], 133).await.unwrap();
+        etl::run_pass(&store, end, &[]).await.unwrap();
+        let view = timeline_view(&store, &settings(), start, end, end)
+            .await
+            .unwrap();
+        assert_eq!(view.report.foreground_ms, 720_000);
+        assert_eq!(view.report.interaction_ms, 0);
+        assert_eq!(view.report.estimated_focus_ms, 0);
+        assert_eq!(view.report.agent_ms, None);
+        assert_eq!(view.report.unclassified_ms, 720_000);
+        etl::run_pass(&store, end, &[]).await.unwrap();
+        assert_eq!(
+            view.report,
+            timeline_view(&store, &settings(), start, end, end)
+                .await
+                .unwrap()
+                .report
+        );
+    }
+
+    #[tokio::test]
+    async fn precision_static_document_needs_recent_input_for_estimated_reading() {
+        let (_dir, store) = open_store().await;
+        for i in 0..30 {
+            store
+                .insert_frame(&NewFrame {
+                    captured_at: at(9, 0, i * 2),
+                    app_name: "Preview".into(),
+                    bundle_id: None,
+                    window_title: Some("Guide.pdf".into()),
+                    browser_url: None,
+                    text: Some("Guide".into()),
+                    text_source: TextSource::Accessibility,
+                    input_idle_ms: Some(if i == 29 { 1000 } else { u64::from(i) * 2000 }),
+                })
+                .await
+                .unwrap();
+        }
+        etl::run_pass(&store, at(9, 1, 0), &[]).await.unwrap();
+        let view = timeline_view(&store, &settings(), at(9, 0, 0), at(9, 1, 0), at(9, 1, 0))
+            .await
+            .unwrap();
+        assert_eq!(view.report.interaction_ms, 6_000);
+        assert_eq!(view.report.reading_ms, 54_000);
+        assert_eq!(view.report.estimated_focus_ms, 54_000);
+    }
+    #[tokio::test]
+    async fn precision_ongoing_interruption_at_midnight_and_later_dictations() {
+        use sqlx::query::query;
+        let (_dir, store) = open_store().await;
+        let start = at(0, 0, 0);
+        let now = start + Duration::minutes(20);
+        let prior = start.timestamp_millis() - 60_000;
+        for reason in ["locked", "sleep", "permissions"] {
+            query("DELETE FROM capture_intervals")
+                .execute(store.pool())
+                .await
+                .unwrap();
+            query("INSERT INTO capture_intervals VALUES(1,?,?,'local',?,NULL,0,0,?)")
+                .bind(prior)
+                .bind(prior)
+                .bind(reason)
+                .bind(prior)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            let times = [start + Duration::minutes(3), start + Duration::minutes(12)];
+            let before = timeline_view(&store, &settings(), start, now, now)
+                .await
+                .unwrap();
+            // Point events in another source cannot close a screen interval.
+            let points = sqlx_sqlite::SqlitePool::connect("sqlite::memory:")
+                .await
+                .unwrap();
+            query("CREATE TABLE dictations(occurred_at TEXT)")
+                .execute(&points)
+                .await
+                .unwrap();
+            for when in times {
+                query("INSERT INTO dictations VALUES(?)")
+                    .bind(timestamp(when))
+                    .execute(&points)
+                    .await
+                    .unwrap();
+            }
+            etl::run_pass(&store, now, &[]).await.unwrap();
+            for statement in [
+                "CREATE TABLE notes(id INTEGER PRIMARY KEY,profile TEXT)",
+                "CREATE TABLE recording_sessions(note_id INTEGER,started_at TEXT,ended_at TEXT,status TEXT)",
+                "INSERT INTO notes VALUES (1,'visible'),(2,'other')",
+            ] { query(statement).execute(&points).await.unwrap(); }
+            query("INSERT INTO recording_sessions VALUES(2,?,NULL,'recording')")
+                .bind(timestamp(start))
+                .execute(&points)
+                .await
+                .unwrap();
+            let meetings = recorded_meetings(&points, "visible", start, now).await;
+            assert!(meetings.is_empty());
+            assert_eq!(
+                recorded_meetings(&points, "other", start, now).await,
+                vec![(start, now)]
+            );
+            let after = timeline_with_meetings(&store, &settings(), start, now, now, &meetings)
+                .await
+                .unwrap();
+            assert_eq!(before.report, after.report);
+            assert_eq!(after.gaps.len(), 1, "{reason}");
+            assert!(after.gaps[0].ongoing);
+            assert_eq!(after.stats.focused_ms + after.stats.idle_ms, 0);
+            if reason == "permissions" {
+                assert_eq!(after.stats.away_ms, 0);
+                assert_eq!(after.report.coverage.failure_ms, 1_200_000);
+                assert_eq!(after.report.coverage.eligible_ms, 1_200_000);
+                assert_eq!(after.report.coverage.basic, Some(0.0));
+            } else {
+                assert_eq!(after.stats.away_ms, 1_200_000);
+                assert_eq!(after.report.coverage.basic, None);
+                assert_eq!(
+                    after.gaps[0].kind,
+                    if reason == "sleep" {
+                        GapKind::Sleep
+                    } else {
+                        GapKind::Locked
+                    }
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn precision_open_static_reading_and_supervision_require_context() {
+        for (title, reading, supervision) in [
+            ("Guide.pdf", 56_000, 0),
+            ("Build progress", 0, 56_000),
+            ("Blank", 0, 0),
+        ] {
+            let (_dir, store) = open_store().await;
+            let start = at(9, 0, 0);
+            for n in 0..30 {
+                store
+                    .insert_frame(&NewFrame {
+                        captured_at: start + Duration::seconds(2 * n),
+                        app_name: "Editor".into(),
+                        bundle_id: None,
+                        window_title: Some(title.into()),
+                        browser_url: None,
+                        text: Some("unchanged".into()),
+                        text_source: TextSource::Accessibility,
+                        input_idle_ms: Some(2000 * n as u64),
+                    })
+                    .await
+                    .unwrap();
+            }
+            let end = at(9, 1, 0);
+            etl::run_pass(&store, end, &[]).await.unwrap();
+            let report = timeline_with_meetings(
+                &store,
+                &settings(),
+                start,
+                end,
+                end,
+                &[(start, at(9, 0, 2))],
+            )
+            .await
+            .unwrap()
+            .report;
+            assert_eq!(report.meeting_ms, 2000);
+            assert_eq!(report.interaction_ms, 4000);
+            assert_eq!(
+                (report.reading_ms, report.supervision_ms),
+                (reading, supervision),
+                "{title}"
+            );
+            assert_eq!(report.agent_ms, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn precision_configurable_backdating_and_filtering_by_level() {
+        let (_dir, store) = open_store().await;
+        let start = at(8, 0, 0);
+        let end = at(8, 2, 0);
+        for n in 0..60 {
+            store
+                .insert_frame(&NewFrame {
+                    captured_at: start + Duration::seconds(2 * n),
+                    app_name: "Editor".into(),
+                    bundle_id: None,
+                    window_title: None,
+                    browser_url: None,
+                    text: Some(format!("auto {n}")),
+                    text_source: TextSource::Accessibility,
+                    input_idle_ms: Some((2000 * n as u64).saturating_sub(1500)),
+                })
+                .await
+                .unwrap();
+        }
+        etl::run_pass(&store, end, &[]).await.unwrap();
+        let mut s = settings();
+        assert_eq!(
+            timeline_view(&store, &s, start, end, end)
+                .await
+                .unwrap()
+                .report
+                .interaction_ms,
+            6000
+        );
+        s.inactivity_minutes = 1;
+        assert_eq!(
+            timeline_view(&store, &s, start, end, end)
+                .await
+                .unwrap()
+                .report
+                .interaction_ms,
+            1500
+        );
+        let m = start.timestamp_millis();
+        for (i, level) in ["basic", "contextual", "intelligent"].iter().enumerate() {
+            let a = m + i as i64 * 40_000;
+            sqlx::query::query("INSERT INTO capture_intervals(start_ms,end_ms,source,reason,level,content,reduced,clock_ms) VALUES(?,?,'local','active',?,1,0,?)")
+                .bind(a).bind(a+40_000).bind(*level).bind(a).execute(store.pool()).await.unwrap();
+        }
+        let c = timeline_view(&store, &s, start, end, end)
+            .await
+            .unwrap()
+            .report
+            .coverage;
+        assert_eq!(
+            (c.basic_ms, c.contextual_ms, c.content_ms),
+            (120_000, 80_000, 40_000)
+        );
+        s.ignored_apps = vec!["Editor".into()];
+        let hidden = timeline_view(&store, &s, start, end, end).await.unwrap();
+        assert!(hidden.sessions.is_empty());
+        assert_eq!(hidden.report.coverage.basic, None);
     }
 }

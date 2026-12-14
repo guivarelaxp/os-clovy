@@ -1,3 +1,5 @@
+import type { Objectives, TimelineSessionDto } from "../../lib/activity-timeline";
+import { IntentControls, objectiveLabel } from "./ActivityRules";
 import {
   type CSSProperties,
   type MouseEvent,
@@ -313,4 +315,144 @@ function useHeaderHeight(ref: { current: HTMLSpanElement | null }, enabled: bool
     return () => observer.disconnect();
   }, [ref, enabled]);
   return height;
+}
+
+/** Deterministic objective blocks stay independent of generated workstream sittings. */
+export function ObjectiveTimeline({
+  data,
+  sessions,
+  selected,
+  onSelect,
+  reload,
+  documents,
+}: {
+  data: Objectives;
+  sessions: TimelineSessionDto[];
+  selected: number | null;
+  onSelect: (id: number) => void;
+  reload: () => Promise<void>;
+  documents: boolean;
+}) {
+  const t = useT();
+  const locale = useLocale();
+  const scroller = useRef<HTMLDivElement>(null);
+  const fade = useScrollFade(scroller);
+  const [tag, setTag] = useState("");
+  const [objective, setObjective] = useState("");
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const tags = Array.from(new Set(data.pieces.flatMap((p) => p.attribution.tags)));
+  const names = Array.from(new Set(data.blocks.map((b) => b.objective)));
+  const labels = new Map(
+    data.pieces.flatMap((piece) => {
+      const a = piece.attribution;
+      return a.objective
+        ? [[a.objective, objectiveLabel(a, byId.get(piece.sessionId), t)] as const]
+        : [];
+    }),
+  );
+  const time = (ms: number) => formatTime(new Date(ms).toISOString(), locale);
+  const rows = data.pieces.filter(
+    (p) =>
+      (!tags.includes(tag) || p.attribution.tags.includes(tag)) &&
+      (!names.includes(objective) || objective === p.attribution.objective),
+  );
+  const duration = rows.reduce(
+    (sum, p) => sum + (p.attribution.objective && !p.interruption ? p.endMs - p.startMs : 0),
+    0,
+  );
+  const starts = new Map(data.blocks.map((b) => [b.startMs, b]));
+  return (
+    <div
+      ref={scroller}
+      className="timeline-session-list timeline-report-rows scroll-fade-mask"
+      {...fade.props}
+    >
+      <IntentControls
+        data={data}
+        reload={reload}
+        documents={documents}
+        showUndo={selected === null}
+      />
+      <div className="activity-edits activity-blocks">
+        <div className="activity-fields">
+          <label>
+            {t("activity.edit.objective")}
+            <select value={objective} onChange={(e) => setObjective(e.target.value)}>
+              <option value="">{t("activity.report.all")}</option>
+              {names.map((n) => (
+                <option key={n} value={n}>
+                  {labels.get(n) ?? n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {t("activity.edit.tags")}
+            <select value={tag} onChange={(e) => setTag(e.target.value)}>
+              <option value="">{t("activity.report.all")}</option>
+              {tags.map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <span>
+          {t("activity.edit.switches", {
+            apps: data.appSwitches,
+            objectives: data.objectiveSwitches,
+          })}
+        </span>
+        <span>{t("activity.edit.attributed", { time: formatDuration(duration, locale) })}</span>
+      </div>
+      {rows.length === 0 ? <p>{t("activity.edit.empty")}</p> : null}
+      {rows.map((p) => {
+        const block = starts.get(p.startMs);
+        const a = p.attribution;
+        return (
+          <div className="activity-piece" key={p.startMs}>
+            {block && !tag ? (
+              <h4 className="timeline-report-line">
+                <span>
+                  {objectiveLabel(a, byId.get(p.sessionId), t)} ·{" "}
+                  {formatDuration(block.durationMs, locale)}
+                  {block.estimated ? ` · ${t("activity.edit.estimated")}` : ""}
+                </span>
+                {block.interruptionMs > 0 ? (
+                  <span>
+                    {t("activity.edit.excluded", {
+                      time: formatDuration(block.interruptionMs, locale),
+                    })}
+                  </span>
+                ) : null}
+              </h4>
+            ) : null}
+            <button
+              className="timeline-report-row"
+              type="button"
+              aria-pressed={p.sessionId === selected}
+              onClick={() => onSelect(p.sessionId)}
+            >
+              <span className="timeline-report-line">
+                <span>{byId.get(p.sessionId)?.appName}</span>
+                <span>{formatDuration(p.endMs - p.startMs, locale)}</span>
+              </span>
+              <span className="timeline-report-line">
+                <span>
+                  {[
+                    objectiveLabel(a, byId.get(p.sessionId), t),
+                    ...a.tags.filter((tag) => tag !== a.objective),
+                    ...(p.interruption ? [t("activity.edit.interruption")] : []),
+                    t(`activity.edit.${a.confidence}`),
+                  ].join(" · ")}
+                </span>
+                <span>
+                  {time(p.startMs)} - {time(p.endMs)}
+                </span>
+              </span>
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
 }

@@ -523,7 +523,9 @@ export function App() {
   useEffect(() => {
     let aborted = false;
     let unlisten: (() => void) | undefined;
-    void listen(OPEN_SETTINGS_EVENT, () => openSettings()).then((cleanup) => {
+    void listen(OPEN_SETTINGS_EVENT, ({ payload }) =>
+      openSettings(payload === "activity" ? "activity" : undefined),
+    ).then((cleanup) => {
       if (aborted) cleanup();
       else unlisten = cleanup;
     });

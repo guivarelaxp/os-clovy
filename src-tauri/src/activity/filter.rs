@@ -97,6 +97,81 @@ pub fn skip_reason(
     None
 }
 
+/// Accept a local document URI only. Never traverse the filesystem or
+/// infer a project root from the name of an arbitrary parent directory.
+pub(crate) fn local_document(raw: &str) -> Option<(String, Option<String>)> {
+    let local = raw.strip_prefix("file:///")?;
+    if local.starts_with('/')
+        || local.contains('\\')
+        || local.to_ascii_lowercase().contains("%5c")
+        || local.to_ascii_lowercase().contains("%2f")
+    {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "file"
+        || url.host_str().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path().starts_with("//")
+        || url.path().ends_with('/')
+    {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    let name = path.to_str()?;
+    if !path.is_absolute() || name.chars().any(char::is_control) {
+        return None;
+    }
+    Some((name.to_string(), None))
+}
+
+/// Only web origins with a verified host can be cleared against exclusions.
+/// Strip credentials, query and fragment before building any stored record.
+pub fn clean_link(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() {
+        return None;
+    }
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
+}
+
+pub fn eligible(
+    window: &WindowDescriptor,
+    settings: &ActivitySettings,
+    own_pid: i32,
+    accessibility: bool,
+) -> bool {
+    if window.pid <= 0
+        || window.app_name.trim().is_empty()
+        || (accessibility && window.window_id.map_or(true, |id| id == 0))
+        || (!accessibility
+            && window
+                .bundle_id
+                .as_deref()
+                .map_or(true, |id| id.trim().is_empty()))
+        || skip_reason(window, settings, own_pid).is_some()
+        || window
+            .window_title
+            .as_deref()
+            .is_some_and(has_private_window_marker)
+        || (settings.pause_on_protected_video
+            && is_protected_video(&window.app_name, window.browser_url.as_deref()))
+    {
+        return false;
+    }
+    if is_browser(&window.app_name, window.bundle_id.as_deref()) || window.browser_url.is_some() {
+        return accessibility
+            && window.window_id.is_some()
+            && window.browser_url.as_deref().and_then(clean_link).is_some();
+    }
+    true
+}
+
 /// The canonical browser predicate: a known browser bundle id, or an app name
 /// containing a browser's name as a whole word.
 pub fn is_browser(app_name: &str, bundle_id: Option<&str>) -> bool {
@@ -218,7 +293,11 @@ pub fn app_is_ignored(app_name: &str, bundle_id: Option<&str>, ignored: &[String
 pub fn url_host(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url.trim()).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
-    Some(host.trim_start_matches("www.").to_string())
+    Some(
+        host.trim_end_matches('.')
+            .trim_start_matches("www.")
+            .to_string(),
+    )
 }
 
 /// True when the URL's host is one of `domains` or a subdomain of one.
@@ -232,6 +311,7 @@ pub fn url_matches_domains(url: &str, domains: &[String]) -> bool {
 fn host_matches(host: &str, domain: &str) -> bool {
     let domain = domain
         .trim()
+        .trim_end_matches('.')
         .trim_start_matches("www.")
         .to_ascii_lowercase();
     !domain.is_empty()

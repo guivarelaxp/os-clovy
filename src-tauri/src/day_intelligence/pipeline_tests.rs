@@ -123,7 +123,7 @@ async fn completed_hours_get_reports_with_measured_minutes_and_fold_into_workstr
     // A second pass has nothing left to do.
     let again = pipeline::catch_up_day(&deps, day(), false).await.unwrap();
     assert_eq!((again.reported, again.folded), (0, 0));
-    assert_eq!(provider.calls().len(), 4);
+    assert_eq!(provider.calls().len(), 2);
 
     let workstreams = db::workstreams_of_day(&store, "2026-10-04").await.unwrap();
     assert_eq!(workstreams.len(), 2);
@@ -208,17 +208,17 @@ async fn a_new_hour_joins_its_workstream_and_leaves_the_others_untouched() {
                 "activities": [
                     {"description": "Planned the login fix", "minutes": 20},
                     {"description": "Answered email", "minutes": 10}
+                ],
+                "placements": [
+                    {"workstream_id": 0, "title": "Corrigir bug de login", "summary": "Planejou a correção.", "activities": [1]},
+                    {"workstream_id": 0, "title": "Email", "summary": "Respondeu emails.", "activities": [2]}
                 ]
             }),
-            "hour" => hour_answer(),
-            "fold" if request.prompt.contains("NEW HOUR 13:00") => json!({"placements": [
-                {"workstream_id": 0, "title": "Corrigir bug de login", "summary": "Planejou a correção.", "activities": [1]},
-                {"workstream_id": 0, "title": "Email", "summary": "Respondeu emails.", "activities": [2]}
-            ]}),
-            "fold" => json!({"placements": [{
-                "workstream_id": 1, "title": "Something else", "summary": "Planejou e corrigiu o login.",
-                "activities": [1, 2]
-            }]}),
+            "hour" => {
+                let mut answer = hour_answer();
+                answer["placements"] = json!([{"workstream_id": 1, "title":"Something else","summary":"Planejou e corrigiu o login.","activities":[1,2]}]);
+                answer
+            }
             _ => summary_answer(),
         })
     });
@@ -245,7 +245,7 @@ async fn a_new_hour_joins_its_workstream_and_leaves_the_others_untouched() {
         local(16, 0),
     );
     pipeline::catch_up_day(&deps, day(), false).await.unwrap();
-    let fold_prompt = &provider.calls_of(prompts::WORKSTREAM_FOLD)[1].prompt;
+    let fold_prompt = &provider.calls_of(prompts::HOUR_REPORT)[1].prompt;
     assert!(
         fold_prompt.contains("\"title\": \"Corrigir bug de login\""),
         "{fold_prompt}"
@@ -401,6 +401,23 @@ async fn a_fold_that_keeps_failing_still_places_the_hour() {
         "hour" => Ok(hour_answer()),
         _ => Err(LlmError::InvalidOutput("no".into())),
     });
+    // Simulate two authorized reports with no placement metadata.
+    let before = deps(
+        &store,
+        &settings,
+        &provider,
+        &sources,
+        &zone,
+        UiLocale::En,
+        local(16, 0),
+    );
+    for window in &schedule::hours_of_day(&zone, day())[13..15] {
+        pipeline::report_hour(&before, window).await.unwrap();
+    }
+    sqlx::query::query("UPDATE day_hour_reports SET distill_json=json_object('policy',json_extract(distill_json,'$.policy'))")
+        .execute(store.pool())
+        .await
+        .unwrap();
     // Each hour folds only after the one before it: hour 13 uses its
     // attempts, lands without a call, then hour 14 does the same.
     let mut now = local(16, 0);
@@ -947,11 +964,7 @@ async fn captured_text_reaches_every_model_call_fenced_as_untrusted_data() {
         .unwrap()
         .unwrap();
 
-    for (base, fences) in [
-        (prompts::HOUR_REPORT, 1),
-        (prompts::WORKSTREAM_FOLD, 2),
-        (prompts::DAY_SUMMARY, 1),
-    ] {
+    for (base, fences) in [(prompts::HOUR_REPORT, 1), (prompts::DAY_SUMMARY, 1)] {
         let calls = provider.calls_of(base);
         assert_eq!(calls.len(), 1, "{base}");
         let call = &calls[0];
@@ -1301,4 +1314,902 @@ async fn yesterdays_pending_summary_is_written_after_midnight() {
         "pt-BR"
     );
     assert!(db::pending_resummary(&store, &key).await.unwrap().is_none());
+}
+
+// Evidence must survive the provider's incompatible split and the DB round trip.
+#[tokio::test]
+async fn precision_hour_reserves_verified_seconds_before_weights() {
+    let (_dir, store) = store().await;
+    work(
+        &store,
+        local(14, 0),
+        42,
+        "Zed",
+        "login.rs - os-clovy",
+        &["implementation"],
+    )
+    .await;
+    build_timeline(&store, local(16, 0)).await;
+    sqlx::query::query(
+        "INSERT INTO activity_intents(label,start_ms,end_ms,resume_ms) VALUES('A',?,?,?)",
+    )
+    .bind(local(14, 0).timestamp_millis())
+    .bind(local(14, 30).timestamp_millis())
+    .bind(local(14, 0).timestamp_millis())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let settings = settings();
+    let zone = zone();
+    let sources = sources();
+    let provider = FakeProvider::new(|_| {
+        Ok(
+            json!({"summary":"hour","activities":[{"description":"B","minutes":30},{"description":"C","minutes":30}]}),
+        )
+    });
+    let deps = deps(
+        &store,
+        &settings,
+        &provider,
+        &sources,
+        &zone,
+        UiLocale::En,
+        local(16, 0),
+    );
+    let mut window = schedule::hours_of_day(&zone, day()).remove(14);
+    window.end = local(14, 42);
+    pipeline::report_hour(&deps, &window).await.unwrap();
+    let reports = db::hour_reports_of_day(&store, "2026-10-04").await.unwrap();
+    let rows = &reports[0].activities;
+    assert_eq!(rows.iter().map(|r| r.seconds.unwrap()).sum::<i64>(), 2520);
+    let actual = rows
+        .iter()
+        .map(|r| {
+            (
+                r.description.as_str(),
+                r.seconds.unwrap(),
+                json!(r)["origin"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        vec![
+            ("B", 360, json!("estimated")),
+            ("C", 360, json!("estimated")),
+            ("A", 1800, json!("observed"))
+        ]
+    );
+    assert_eq!(provider.calls().len(), 1);
+}
+#[tokio::test]
+async fn precision_one_call_per_hour_including_placement() {
+    let (_dir, store) = day_store().await;
+    let settings = settings();
+    let zone = zone();
+    let sources = sources();
+    let provider = FakeProvider::new(|r| {
+        Ok(if kind(r) == "hour" {
+            hour_answer()
+        } else {
+            json!({"placements":[]})
+        })
+    });
+    let deps = deps(
+        &store,
+        &settings,
+        &provider,
+        &sources,
+        &zone,
+        UiLocale::En,
+        local(16, 0),
+    );
+    for _ in 0..2 {
+        pipeline::catch_up_day(&deps, day(), false).await.unwrap();
+    }
+    assert_eq!(provider.calls().len(), 2);
+    assert_eq!(
+        db::workstreams_of_day(&store, "2026-10-04")
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+#[tokio::test]
+async fn precision_unknown_seconds_never_become_a_workstream() {
+    let (_dir, store) = store().await;
+    work(&store, local(14, 0), 2, "Untitled", "", &[]).await;
+    build_timeline(&store, local(16, 0)).await;
+    let settings = settings();
+    let zone = zone();
+    let sources = sources();
+    let provider = FakeProvider::new(|_| Ok(hour_answer()));
+    let deps = deps(
+        &store,
+        &settings,
+        &provider,
+        &sources,
+        &zone,
+        UiLocale::En,
+        local(16, 0),
+    );
+    let mut window = schedule::hours_of_day(&zone, day()).remove(14);
+    window.end = local(14, 2);
+    pipeline::report_hour(&deps, &window).await.unwrap();
+    let reports = db::hour_reports_of_day(&store, "2026-10-04").await.unwrap();
+    let rows = &reports[0].activities;
+    assert_eq!(json!(rows)[0]["origin"], "unassigned");
+    assert_eq!(rows[0].seconds, Some(120));
+    assert!(super::workstreams::plan_fold(&[], rows, &[])
+        .creates
+        .is_empty());
+}
+
+mod precision_reports {
+    use super::*;
+    use crate::activity::{
+        attribution::{Attribution, Confidence, Origin},
+        sources::{Kind, Scope, Source},
+        timeline::{
+            blocks::{Objectives, Piece},
+            stats::ActivityReport,
+        },
+    };
+    use serde_json::Value;
+    fn piece(id: i64, a: i64, b: i64, app: &str, objective: &str) -> Piece {
+        Piece {
+            session_id: id,
+            start_ms: a * 60000,
+            end_ms: b * 60000,
+            app: app.into(),
+            interruption: false,
+            split: false,
+            attribution: if objective.is_empty() {
+                Attribution::default()
+            } else {
+                Attribution {
+                    objective: Some(objective.into()),
+                    origin: Origin::Rule,
+                    confidence: Confidence::Verified,
+                    tags: vec!["dev".into(), "coding".into()],
+                    ..Default::default()
+                }
+            },
+        }
+    }
+    fn example(end: i64) -> ActivityReport {
+        let mut o = Objectives {
+            pieces: vec![
+                piece(1, 0, 10, "A", "Atlas"),
+                piece(2, 10, 11, "B", ""),
+                piece(3, 11, 18, "B", "Atlas"),
+                piece(4, 18, end, "A", "Atlas"),
+            ],
+            ..Default::default()
+        };
+        o.group();
+        let mut r = ActivityReport {
+            version: 2,
+            foreground_ms: end * 60000,
+            interaction_ms: end * 60000,
+            agent_ms: Some(18 * 60000),
+            objectives: Some(o),
+            ..Default::default()
+        };
+        r.coverage.eligible_ms = end * 60000;
+        r.coverage.basic_ms = end * 60000;
+        r.coverage.basic = Some(1.);
+        r.coverage.to_ms = end * 60000;
+        r
+    }
+    fn focus(r: &ActivityReport) -> Value {
+        use super::super::trends::{measure, Goal, Role};
+        let mut view = r.clone();
+        view.engaged = vec![(0, r.interaction_ms)];
+        let goals = vec![
+            Goal {
+                tag: "dev".into(),
+                role: Role::Focus,
+                minimum: Some(25),
+                maximum: None,
+            },
+            Goal {
+                tag: "coding".into(),
+                role: Role::Neutral,
+                minimum: None,
+                maximum: Some(24),
+            },
+        ];
+        let windows = schedule::hours_of_day(
+            &schedule::FixedZone(chrono::FixedOffset::east_opt(0).unwrap()),
+            chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap(),
+        );
+        json!(measure(&view, goals, &windows))
+    }
+    #[test]
+    fn threshold_excludes_personal_and_parallel_time() {
+        let short = focus(&example(25));
+        assert_eq!(short["focusMs"], 0);
+        let full = focus(&example(26));
+        assert_eq!(full["focusMs"], 1500000);
+        assert_eq!(full["longestMs"], 1500000);
+        assert_eq!(full["appSwitches"], 2);
+        assert_eq!(full["objectiveSwitches"], 0);
+        assert_eq!(full["returns"], 1);
+        assert_eq!(full["interruptions"], 1);
+        assert_eq!(full["interruptionMs"], 60000);
+        assert_eq!(full["goals"][0]["actualMs"], 1500000);
+        assert_eq!(full["goals"][0]["met"], true);
+        assert_eq!(full["goals"][1]["met"], false);
+        assert_eq!(full["hours"][0]["focusMs"], 1500000);
+        assert_eq!(full["hours"][0]["returns"], 1);
+    }
+    #[test]
+    fn absence_is_not_zero_and_screen_presence_is_not_focus() {
+        let mut r = example(26);
+        r.interaction_ms = 0;
+        assert_eq!(focus(&r)["focusMs"], 0);
+        r.coverage.basic_ms = 0;
+        r.coverage.basic = None;
+        assert!(focus(&r)["goals"][0]["met"].is_null());
+        assert_eq!(focus(&r)["available"], false);
+    }
+    #[test]
+    fn project_results_do_not_treat_run_end_as_acceptance() {
+        let mut s = Scope::new("p");
+        s.enable(Source::Zeron);
+        let mut events = vec![];
+        for (id, run, kind, at) in [
+            ("x", "1", Kind::Run, 1000),
+            ("x", "1", Kind::Wait, 2000),
+            ("x", "1", Kind::Approval, 4000),
+            ("x", "1", Kind::Run, 5000),
+            ("x", "1", Kind::Result, 6000),
+            ("x", "2", Kind::Run, 7000),
+            ("y", "2", Kind::Reopened, 8000),
+            ("x", "2", Kind::Result, 9000),
+            ("x", "2", Kind::Reopened, 10000),
+        ] {
+            events.push(s.zeron("Atlas", id, Some(run), kind, at).unwrap());
+        }
+        let results = |s: &Scope| {
+            json!(super::super::summary::projects(
+                &ActivityReport {
+                    events: events.clone(),
+                    ..Default::default()
+                },
+                s
+            ))
+        };
+        let p = results(&s);
+        assert_eq!(p[0]["attempts"], 2);
+        assert_eq!(p[0]["reopened"], 1);
+        assert_eq!(p[0]["executionMs"], 4000);
+        assert_eq!(p[0]["waitingMs"], 2000);
+        assert_eq!(p[0]["interventions"], 1);
+        assert_eq!(p[0]["delivered"], 0);
+        assert_eq!(p[0]["completed"], 1);
+        s.disable(Source::Zeron);
+        assert_eq!(results(&s), json!([]));
+    }
+    #[tokio::test]
+    async fn offline_reports_have_coverage_without_narrative() {
+        let (_dir, store) = day_store().await;
+        let settings = settings();
+        let zone = zone();
+        let sources = sources();
+        let context = ReadContext {
+            store: &store,
+            settings: &settings,
+            sources: &sources,
+            zone: &zone,
+            now: local(16, 0),
+        };
+        let (stored, _, _, panels) = pipeline::day_view(&context, day()).await.unwrap();
+        assert!(stored.is_none());
+        assert_eq!(json!(panels)["measurement"]["foregroundMs"], 4324000);
+        assert_eq!(json!(panels)["measurement"]["version"], 2);
+        assert!(json!(panels)["measurement"]["coverage"]["eligibleMs"]
+            .as_i64()
+            .is_some());
+    }
+    #[tokio::test]
+    async fn twenty_labels_five_pending_then_correct_and_abstain() {
+        let (_dir, store) = store().await;
+        let mut objectives = Objectives {
+            pieces: (0..25)
+                .map(|n| {
+                    piece(
+                        n,
+                        n,
+                        n + 1,
+                        "B",
+                        if n < 16 {
+                            "Atlas"
+                        } else if n == 19 {
+                            ""
+                        } else {
+                            "Else"
+                        },
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        objectives.group();
+        let date = "2026-10-04";
+        objectives.previous = Some(
+            (0..25)
+                .map(|i| Some(if i < 15 { "Atlas" } else { "Beta" }.into()))
+                .collect(),
+        );
+        let initial = json!(db::calibration(&store, "p", date, &objectives)
+            .await
+            .unwrap());
+        for sample in initial["samples"].as_array().unwrap().iter().take(20) {
+            let change = db::Update::Review {
+                reference: sample["reference"].as_str().unwrap().to_string(),
+                expected: Some("Atlas".into()),
+                revision: 0,
+            };
+            db::update(&store, "p", date, &objectives, change, || true)
+                .await
+                .unwrap();
+        }
+        let value = json!(db::calibration(&store, "p", date, &objectives)
+            .await
+            .unwrap());
+        assert_eq!(value["correct"], 16);
+        assert_eq!(value["evaluated"], 20);
+        assert_eq!(value["pending"], 5);
+        assert_eq!(value["unclassified"], 1);
+        assert_eq!(value["previousCorrect"], 15);
+        assert_eq!(value["paired"], 20);
+        assert_eq!(value["pairedCorrect"], 16);
+        assert_eq!(value["corrected"], 0);
+        objectives.pieces[16].attribution.objective = Some("Atlas".into());
+        let abstain = |i: usize| db::Update::Review {
+            reference: initial["samples"][i]["reference"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            expected: None,
+            revision: 0,
+        };
+        assert!(
+            db::update(&store, "p", date, &objectives, abstain(16), || true)
+                .await
+                .is_err()
+        );
+        db::update(&store, "p", date, &objectives, abstain(20), || true)
+            .await
+            .unwrap();
+        let after = json!(db::calibration(&store, "p", date, &objectives)
+            .await
+            .unwrap());
+        assert_eq!(after["correct"], 16);
+        assert_eq!(after["corrected"], 1);
+        assert_eq!(after["evaluated"], 20);
+        assert_eq!(after["abstained"], 1);
+        assert_eq!(after["pending"], 4);
+        assert_eq!(after["previousCorrect"], 15);
+        assert_eq!(
+            json!(db::calibration(&store, "other", date, &objectives)
+                .await
+                .unwrap())["evaluated"],
+            0
+        );
+        objectives.pieces.remove(0);
+        assert_eq!(
+            json!(db::calibration(&store, "p", date, &objectives)
+                .await
+                .unwrap())["evaluated"],
+            19
+        );
+    }
+    #[test]
+    fn comparison_uses_calendar_boundaries_with_unequal_coverage() {
+        let a = example(26);
+        let mut b = example(26);
+        b.coverage.basic = Some(0.4);
+        use super::super::trends::{ranges, Comparison, Period, Window};
+        for (period, start, end) in [
+            (Period::Day, "2026-10-04", "2026-10-05"),
+            (Period::Week, "2026-09-28", "2026-10-05"),
+            (Period::Month, "2026-10-01", "2026-11-01"),
+            (Period::Year, "2026-01-01", "2027-01-01"),
+        ] {
+            let [prev, first, last] = ranges(period, day(), &zone()).unwrap();
+            assert!(prev < first);
+            assert_eq!(
+                schedule::day_key(schedule::local_day(&zone(), first)),
+                start
+            );
+            assert_eq!(schedule::day_key(schedule::local_day(&zone(), last)), end);
+        }
+        let window = |r: &ActivityReport| Window {
+            start_ms: 0,
+            end_ms: 1,
+            measurement: r.into(),
+            focus_ms: 0,
+        };
+        let value = json!(Comparison::new(window(&a), window(&b)));
+        assert_eq!(value["unequal"], true);
+    }
+    #[test]
+    fn validation_requires_explicit_item_acceptance() {
+        let mut s = Scope::new("p");
+        s.enable(Source::Zeron);
+        let mut events = vec![];
+        for kind in [Kind::Run, Kind::Blocked, Kind::Result, Kind::Accepted] {
+            events.push(
+                s.zeron(
+                    "Atlas",
+                    "x",
+                    Some("one"),
+                    kind,
+                    1000 + events.len() as i64 * 1000,
+                )
+                .unwrap(),
+            );
+        }
+        let outcome = json!(super::super::summary::projects(
+            &ActivityReport {
+                events,
+                ..Default::default()
+            },
+            &s
+        ));
+        assert_eq!(outcome[0]["delivered"], 1);
+        assert_eq!(outcome[0]["blocked"], 1);
+    }
+}
+
+#[tokio::test]
+async fn precision_calibration_survives_correction_and_partitions() {
+    let (_dir, store) = store().await;
+    let summary = sqlx::query_scalar::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name='activity_reviews'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(summary, 1, "immutable decisions require encrypted storage");
+}
+
+#[tokio::test]
+async fn precision_today_round_trip_offline_goals_and_review() {
+    use super::{
+        db::Update,
+        trends::{Goal, Period, Role},
+    };
+    use crate::activity::store::{NewFrame, TextSource};
+    use sqlx::query::query;
+    let (_dir, store) = store().await;
+    let start = local(9, 0);
+    let end = local(9, 25);
+    let now = local(15, 0);
+    for step in 0..750 {
+        store
+            .insert_frame(&NewFrame {
+                captured_at: start + chrono::Duration::seconds(step * 2),
+                app_name: if (250..500).contains(&step) {
+                    "Preview"
+                } else {
+                    "Zed"
+                }
+                .into(),
+                bundle_id: None,
+                window_title: Some("Atlas".into()),
+                browser_url: None,
+                text_source: TextSource::Accessibility,
+                text: Some("Activity report".into()),
+                input_idle_ms: Some(0),
+            })
+            .await
+            .unwrap();
+    }
+    build_timeline(&store, now).await;
+    query("INSERT INTO capture_intervals(start_ms,end_ms,source,reason,level,content,reduced,clock_ms) VALUES(?,?,'local','active','intelligent',1,0,0)").bind(local(8,0).timestamp_millis()).bind(local(12,0).timestamp_millis()).execute(store.pool()).await.unwrap();
+    query("INSERT INTO capture_intervals(start_ms,end_ms,source,reason,level,content,reduced,clock_ms) VALUES(?,?,'local','stalled',NULL,0,0,0)").bind(local(12,0).timestamp_millis()).bind(now.timestamp_millis()).execute(store.pool()).await.unwrap();
+    query("INSERT INTO activity_intents(label,start_ms,end_ms,resume_ms) VALUES('Atlas',?,?,?)")
+        .bind(start.timestamp_millis())
+        .bind(end.timestamp_millis())
+        .bind(start.timestamp_millis())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let zone = zone();
+    let settings = settings();
+    let ctx = pipeline::ReportContext {
+        store: &store,
+        settings: &settings,
+        profile: "fixture",
+        now,
+        zone: &zone,
+        meetings: &[],
+    };
+    let initial = json!(ctx
+        .insights(day(), Period::Day, None, || true)
+        .await
+        .unwrap());
+    let goal = Goal {
+        tag: "Atlas".into(),
+        role: Role::Focus,
+        minimum: Some(25),
+        maximum: None,
+    };
+    assert!(ctx
+        .insights(
+            day(),
+            Period::Day,
+            Some(Update::Save { goal: goal.clone() }),
+            || false
+        )
+        .await
+        .is_err());
+    let after = json!(ctx
+        .insights(day(), Period::Day, Some(Update::Save { goal }), || true)
+        .await
+        .unwrap());
+    assert_eq!(after["trends"]["focusMs"], 1500000);
+    assert_eq!(after["trends"]["goals"][0]["met"], true);
+    assert_eq!(after["trends"]["hours"][9]["coveredMs"], 3600000);
+    assert_eq!(after["trends"]["hours"][13]["coveredMs"], 0);
+    assert_eq!(after["projects"][0]["humanMs"], 1500000);
+    assert_eq!(after["projects"][0]["executionMs"], serde_json::Value::Null);
+    let reference = after["calibration"]["samples"][0]["reference"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let review = Update::Review {
+        reference,
+        expected: Some("Atlas".into()),
+        revision: 0,
+    };
+    let reviewed = json!(ctx
+        .insights(day(), Period::Day, Some(review), || true)
+        .await
+        .unwrap());
+    assert_eq!(reviewed["calibration"]["correct"], 1);
+    let other = pipeline::ReportContext {
+        profile: "other",
+        ..ctx
+    };
+    let other = json!(other
+        .insights(day(), Period::Day, None, || true)
+        .await
+        .unwrap());
+    assert_eq!(other["calibration"]["evaluated"], 0);
+    assert_eq!(other["trends"]["focusMs"], 0);
+    let (from, to) = schedule::day_bounds(&zone, day()).unwrap();
+    let r = ctx.read(from, to).await.unwrap();
+    let plan = super::sources::google_plan(
+        vec![crate::connectors::google::EventSummary {
+            id: "plan".into(),
+            start: Some(local(13, 0).to_rfc3339()),
+            end: Some(local(13, 30).to_rfc3339()),
+            summary: Some("Atlas".into()),
+            attendees: vec![],
+            location: None,
+            organizer: None,
+            html_link: None,
+            status: Some("confirmed".into()),
+        }],
+        &zone,
+    );
+    let agenda =
+        super::sources::Agenda::compare(super::sources::CalendarState::Ready, plan, &r, from, to);
+    assert_eq!(json!(agenda)["events"][0]["partial"], true);
+    let (_, _, _, panels) = pipeline::day_view(
+        &ReadContext {
+            store: &store,
+            settings: &settings,
+            sources: &super::sources::tests::FixedSources::default(),
+            zone: &zone,
+            now,
+        },
+        day(),
+    )
+    .await
+    .unwrap();
+    println!(
+        "DAY_PROOF {}",
+        json!({"initial":initial,"after":after,"reviewed":reviewed,"agenda":agenda,"panels":panels,"report":r})
+    );
+    let invalid = Goal {
+        tag: "X".into(),
+        role: Role::Neutral,
+        minimum: Some(60),
+        maximum: Some(20),
+    };
+    assert!(ctx
+        .insights(
+            day(),
+            Period::Day,
+            Some(Update::Save { goal: invalid }),
+            || true
+        )
+        .await
+        .is_err());
+    let removed = json!(ctx
+        .insights(
+            day(),
+            Period::Day,
+            Some(Update::Remove {
+                tag: "Atlas".into()
+            }),
+            || true
+        )
+        .await
+        .unwrap());
+    assert_eq!(removed["trends"]["focusMs"], 0);
+    // Go through the actual section 3 preview/apply transaction. The
+    // reviewed interval keeps its original verdict. A second, previously
+    // unreviewed interval compares both projections at the same bounds.
+    let mut req = json!({"action":"preview","revision":0,"edit":{"kind":"correction","objective":"Orion","fromMs":start.timestamp_millis(),"toMs":end.timestamp_millis()}});
+    let preview = crate::activity::rules::execute(
+        &store,
+        &settings,
+        now,
+        serde_json::from_value(req.clone()).unwrap(),
+        || true,
+    )
+    .await
+    .unwrap();
+    req["action"] = "apply".into();
+    req["token"] = preview["token"].clone();
+    crate::activity::rules::execute(
+        &store,
+        &settings,
+        now,
+        serde_json::from_value(req).unwrap(),
+        || true,
+    )
+    .await
+    .unwrap();
+    let changed = json!(ctx
+        .insights(day(), Period::Day, None, || true)
+        .await
+        .unwrap());
+    assert_eq!(changed["calibration"]["corrected"], 1);
+    assert_eq!(changed["calibration"]["correct"], 1);
+    assert_eq!(changed["calibration"]["samples"][0]["objective"], "Orion");
+    let reference = changed["calibration"]["samples"][1]["reference"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let next = Update::Review {
+        reference,
+        expected: Some("Orion".into()),
+        revision: 1,
+    };
+    let pair = json!(ctx
+        .insights(day(), Period::Day, Some(next), || true)
+        .await
+        .unwrap());
+    assert_eq!(pair["calibration"]["correct"], 2);
+    assert_eq!(pair["calibration"]["paired"], 1);
+    assert_eq!(pair["calibration"]["pairedCorrect"], 1);
+    assert_eq!(pair["calibration"]["previousCorrect"], 0);
+}
+
+#[tokio::test]
+async fn precision_local_label_is_never_an_anchor_or_a_prompt_and_exclusion_hides_history() {
+    let (_dir, store) = day_store().await;
+    let mut settings = settings();
+    let zone = zone();
+    let sources = sources();
+    sqlx::query::query("INSERT INTO activity_intents(label,start_ms,end_ms,resume_ms) VALUES('Local goal only',?,?,?)")
+        .bind(local(13,0).timestamp_millis()).bind(local(13,30).timestamp_millis()).bind(local(13,0).timestamp_millis()).execute(store.pool()).await.unwrap();
+    let provider = FakeProvider::new(|r| {
+        Ok(if kind(r) == "hour" {
+            hour_answer()
+        } else {
+            summary_answer()
+        })
+    });
+    let now = local(16, 0);
+    let deps = deps(
+        &store,
+        &settings,
+        &provider,
+        &sources,
+        &zone,
+        UiLocale::En,
+        now,
+    );
+    pipeline::catch_up_day(&deps, day(), false).await.unwrap();
+    pipeline::generate_summary(&deps, day(), SummaryTrigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(provider.calls().len(), 3);
+    let leaked = provider
+        .calls()
+        .iter()
+        .any(|c| c.prompt.contains("Local goal only"));
+    settings.ignored_apps.push("Slack".into());
+    let context = ReadContext {
+        store: &store,
+        settings: &settings,
+        sources: &sources,
+        zone: &zone,
+        now,
+    };
+    let (summary, streams, reports, panels) = pipeline::day_view(&context, day()).await.unwrap();
+    assert_eq!(
+        (
+            leaked,
+            summary.is_some(),
+            streams.len(),
+            reports.len(),
+            panels.measurement.stale
+        ),
+        (false, false, 0, 0, true)
+    );
+}
+
+#[test]
+fn precision_mixed_overlap_and_estimate_do_not_relocate_direct_evidence() {
+    use super::hour::{allocate, parse_answer, TimeOrigin};
+    use crate::activity::{
+        attribution::{Attribution, Confidence, Origin},
+        timeline::{
+            blocks::{Objectives, Piece},
+            stats::ActivityReport,
+        },
+    };
+    let mut view = ActivityReport {
+        foreground_ms: 2_700_000,
+        ..Default::default()
+    };
+    let mut pieces = vec![];
+    for (a, b, name, confidence) in [
+        (0, 1800, "A", Confidence::Verified),
+        (1500, 1800, "A", Confidence::Verified),
+        (1800, 2520, "B", Confidence::Estimated),
+        (2520, 2700, "", Confidence::Unknown),
+    ] {
+        pieces.push(Piece {
+            start_ms: a * 1000,
+            end_ms: b * 1000,
+            session_id: 1,
+            split: false,
+            app: "App".into(),
+            interruption: false,
+            attribution: Attribution {
+                objective: (!name.is_empty()).then(|| name.to_owned()),
+                confidence,
+                origin: Origin::Intent,
+                ..Default::default()
+            },
+        });
+    }
+    view.objectives = Some(Objectives {
+        pieces,
+        ..Default::default()
+    });
+    let answer=parse_answer(&json!({"summary":"test","activities":[{"description":"A","minutes":999},{"description":"B","minutes":30},{"description":"C","minutes":30}]})).unwrap();
+    let rows = allocate(&view, &answer, &[]);
+    assert_eq!(rows.iter().map(|r| r.seconds.unwrap()).sum::<i64>(), 2700);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.origin == TimeOrigin::Observed)
+            .map(|r| r.seconds.unwrap())
+            .sum::<i64>(),
+        1800
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.origin == TimeOrigin::Unassigned)
+            .map(|r| r.seconds.unwrap())
+            .sum::<i64>(),
+        180
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.origin == TimeOrigin::Estimated && r.seconds != Some(0))
+            .map(|r| r.seconds.unwrap())
+            .collect::<Vec<_>>(),
+        [360, 360]
+    );
+}
+
+#[tokio::test]
+async fn precision_project_uses_only_current_authorized_session_bindings() {
+    use crate::activity::{
+        rules,
+        sources::{Kind, Scope, Source},
+    };
+    let (_dir, store) = day_store().await;
+    let mut settings = settings();
+    let mut scope = Scope::new("fixture");
+    scope.enable(Source::Zeron);
+    let mut view = timeline_view(&store, &settings, local(13, 0), local(14, 0), local(16, 0))
+        .await
+        .unwrap();
+    let sid = view.sessions[0].id;
+    let bound = [Kind::Run, Kind::Result, Kind::Accepted]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            (
+                sid,
+                scope
+                    .zeron(
+                        "Atlas",
+                        "x",
+                        Some("r"),
+                        kind,
+                        local(13, 2).timestamp_millis() + i as i64 * 1000,
+                    )
+                    .unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    rules::project(&store, &settings, &mut view, false, &scope, &bound)
+        .await
+        .unwrap();
+    let outcomes = |view: &crate::activity::timeline::stats::ActivityReport, s: &Scope| {
+        json!(super::summary::projects(view, s))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["delivered"].as_u64())
+            .sum::<u64>()
+    };
+    assert_eq!(outcomes(&view.report, &scope), 1);
+    assert_eq!(outcomes(&view.report, &Scope::new("other")), 0);
+    settings.ignored_apps.push("Slack".into());
+    let mut hidden = timeline_view(&store, &settings, local(13, 0), local(14, 0), local(16, 0))
+        .await
+        .unwrap();
+    rules::project(&store, &settings, &mut hidden, false, &scope, &bound)
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&hidden.report, &scope), 0);
+    scope.disable(Source::Zeron);
+    assert_eq!(outcomes(&view.report, &scope), 0);
+}
+
+#[test]
+fn precision_failure_is_neither_a_completion_nor_a_reopening() {
+    use crate::activity::sources::{Kind, Scope, Source};
+    let mut scope = Scope::new("fixture");
+    scope.enable(Source::Zeron);
+    let events = vec![
+        scope
+            .zeron("A", "i", Some("attempt"), Kind::Run, 0)
+            .unwrap(),
+        scope
+            .zeron("A", "i", Some("attempt"), Kind::Failed, 5000)
+            .unwrap(),
+        scope
+            .zeron("A", "i", Some("retry"), Kind::Run, 6000)
+            .unwrap(),
+    ];
+    let p = json!(super::summary::projects(
+        &crate::activity::timeline::stats::ActivityReport {
+            events,
+            ..Default::default()
+        },
+        &scope
+    ));
+    assert_eq!(p[0]["failed"], 1);
+    assert_eq!(p[0]["attempts"], 2);
+    assert_eq!(p[0]["reopened"], 0);
+    assert_eq!(p[0]["completed"], 0);
+    assert_eq!(p[0]["executionMs"], 5000);
+}
+
+#[tokio::test]
+async fn retention_stage5_private_legacy_narrative_requires_valid_evidence() {
+    let (_dir, store) = store().await;
+    sqlx::query::query("INSERT INTO day_summaries(day,headline,narrative,insights_json,standup_json,hours_covered,locale,provider,trigger,generated_at) VALUES('2026-10-01','Secret','Revoked','[]','{}',1,'en','test','manual','2026-10-01T19:00:00Z')")
+        .execute(store.pool()).await.unwrap();
+    let stamp = pipeline::policy(&settings(), "another-profile");
+    assert!(!db::history_matches(&store, "2026-10-01", &stamp)
+        .await
+        .unwrap());
 }

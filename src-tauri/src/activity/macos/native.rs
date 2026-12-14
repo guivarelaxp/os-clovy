@@ -197,6 +197,9 @@ pub struct Window {
 }
 
 pub fn visible_windows() -> Vec<Window> {
+    window_list(true).unwrap_or_default()
+}
+pub(super) fn window_list(only_visible: bool) -> Option<Vec<Window>> {
     unsafe fn field(dictionary: CFTypeRef, key: &str) -> CFTypeRef {
         if dictionary.is_null() || CFGetTypeID(dictionary) != CFDictionaryGetTypeID() {
             return std::ptr::null();
@@ -213,9 +216,9 @@ pub fn visible_windows() -> Vec<Window> {
             .then_some(output)
     }
     unsafe {
-        let array = CGWindowListCopyWindowInfo(1 | 16, 0);
+        let array = CGWindowListCopyWindowInfo(u32::from(only_visible) | 16, 0);
         if array.is_null() {
-            return Vec::new();
+            return None;
         }
         let mut windows = Vec::new();
         if CFGetTypeID(array) == CFArrayGetTypeID() {
@@ -249,6 +252,6 @@ pub fn visible_windows() -> Vec<Window> {
             }
         }
         CFRelease(array);
-        windows
+        Some(windows)
     }
 }

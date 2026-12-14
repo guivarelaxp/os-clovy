@@ -31,6 +31,7 @@ static ACTIVITY_MENU_STATE: Mutex<Option<ActivityMenuState>> = Mutex::new(None);
 struct ActivityMenuState {
     state: crate::activity::schedule::CaptureState,
     manual_pause: bool,
+    health: crate::activity::health::Snapshot,
 }
 
 /// The Clovy logo mark as a macOS template image (black glyph on transparent).
@@ -62,6 +63,8 @@ const MENU_SHOW_ID: &str = "agent_menu_bar_show";
 const MENU_SETTINGS_ID: &str = "agent_menu_bar_settings";
 const MENU_QUIT_ID: &str = "agent_menu_bar_quit";
 const MENU_ACTIVITY_STATUS_ID: &str = "agent_menu_bar_activity_status";
+const MENU_ACTIVITY_PAUSE_15_ID: &str = "agent_menu_bar_activity_pause_15";
+const MENU_ACTIVITY_SETTINGS_ID: &str = "agent_menu_bar_activity_settings";
 const MENU_ACTIVITY_TOGGLE_PAUSE_ID: &str = "agent_menu_bar_activity_toggle_pause";
 
 pub fn setup(app: &mut App) -> tauri::Result<()> {
@@ -151,15 +154,22 @@ pub fn set_meeting_recording_active(app: &AppHandle, active: bool) {
 
 /// Records the activity-capture state for the tray and asks the tray to
 /// rebuild its menu. Called from `crate::activity::publish`, on any thread.
-pub fn set_activity_state(
-    app: &AppHandle,
-    state: &crate::activity::schedule::CaptureState,
-    manual_pause: bool,
-) {
+pub fn set_activity_state(app: &AppHandle, status: &crate::activity::ActivityStatusDto) {
     if let Ok(mut current) = ACTIVITY_MENU_STATE.lock() {
+        let text = interface_locale::strings(interface_locale::current());
+        if current.as_ref().is_some_and(|prev| {
+            prev.state == status.state
+                && prev.manual_pause == status.manual_pause
+                && text.capture_detail(&prev.health) == text.capture_detail(&status.health)
+                && text.capture_coverage(&prev.health) == text.capture_coverage(&status.health)
+                && text.capture_stored(&prev.health) == text.capture_stored(&status.health)
+        }) {
+            return;
+        }
         *current = Some(ActivityMenuState {
-            state: state.clone(),
-            manual_pause,
+            state: status.state.clone(),
+            manual_pause: status.manual_pause,
+            health: status.health.clone(),
         });
     }
     let _ = app.emit(ACTIVITY_MENU_BAR_STATE_EVENT, ());
@@ -174,6 +184,15 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     if id == MENU_SETTINGS_ID {
         crate::main_window::show(app);
         let _ = app.emit(AGENT_MENU_BAR_OPEN_SETTINGS_EVENT, ());
+        return;
+    }
+    if id == MENU_ACTIVITY_SETTINGS_ID {
+        crate::main_window::show(app);
+        let _ = app.emit(AGENT_MENU_BAR_OPEN_SETTINGS_EVENT, "activity");
+        return;
+    }
+    if id == MENU_ACTIVITY_PAUSE_15_ID {
+        crate::activity::pause_temporarily(app);
         return;
     }
     if id == MENU_ACTIVITY_TOGGLE_PAUSE_ID {
@@ -235,7 +254,45 @@ where
             None::<&str>,
         )?)?;
         let capturing = !matches!(activity.state, CaptureState::Off);
+        let detail = text.capture_detail(&activity.health);
+        if !activity.manual_pause && !detail.is_empty() {
+            menu.append(&MenuItem::with_id(
+                manager,
+                "activity-detail",
+                escape_menu_text(detail),
+                false,
+                None::<&str>,
+            )?)?;
+        }
+        for (id, label) in [
+            ("activity-coverage", text.capture_coverage(&activity.health)),
+            ("activity-stored", text.capture_stored(&activity.health)),
+        ] {
+            menu.append(&MenuItem::with_id(
+                manager,
+                id,
+                escape_menu_text(label),
+                false,
+                None::<&str>,
+            )?)?;
+        }
+        menu.append(&MenuItem::with_id(
+            manager,
+            MENU_ACTIVITY_SETTINGS_ID,
+            text.capture_settings(),
+            true,
+            None::<&str>,
+        )?)?;
         if capturing {
+            if !activity.manual_pause {
+                menu.append(&MenuItem::with_id(
+                    manager,
+                    MENU_ACTIVITY_PAUSE_15_ID,
+                    text.pause_quarter_hour(),
+                    true,
+                    None::<&str>,
+                )?)?;
+            }
             menu.append(&MenuItem::with_id(
                 manager,
                 MENU_ACTIVITY_TOGGLE_PAUSE_ID,

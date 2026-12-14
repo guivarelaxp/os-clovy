@@ -6,6 +6,8 @@
 //! `add-activity-intelligence`; `docs/mcp-server.md` lists them with their
 //! arguments and limits.
 
+mod reports;
+use crate::activity::timeline::agent_tools::pages::{self, Page};
 use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use serde_json::{json, Value};
 use sqlx::{query::query, row::Row};
@@ -17,18 +19,14 @@ use crate::activity::timeline::agent_tools::{
     self, gap_json, local, local_at, minutes, range, session_json, stats_json,
 };
 use crate::activity::timeline::stats::TimelineStatsDto;
-use crate::activity::timeline::{
-    retention_floor, stats, timeline_view, visible_session_detail, TimelineView,
-};
+use crate::activity::timeline::{detail_at, retention_floor, stats};
 use crate::coding_agents::settings::CodingAgentSources;
 use crate::day_intelligence::pipeline::{self, ReadContext};
 use crate::day_intelligence::schedule::{LocalZone, SystemZone};
 use crate::day_intelligence::sources::{
     coding_blocks_between, meetings_between, CodingBlock, DaySources, MeetingNote,
 };
-use crate::db::repositories::{
-    dictation_history_cutoff_timestamp, Repositories, DICTATION_HISTORY_RETENTION_DAYS,
-};
+use crate::db::repositories::{dictation_window, Repositories};
 use crate::domain::types::AppError;
 use futures_util::future::BoxFuture;
 
@@ -46,10 +44,19 @@ pub const GET_SESSION_DETAIL: &str = "get_session_detail";
 pub const LIST_CODING_AGENT_SESSIONS: &str = "list_coding_agent_sessions";
 pub const GET_DAY_SUMMARY: &str = "get_day_summary";
 pub const GET_DAY_PANELS: &str = "get_day_panels";
+const GET_CAPTURE_HEALTH: &str = "get_capture_health";
+const GET_ACTIVITY_REPORT: &str = "get_activity_report";
+const GET_PROJECT_HISTORY: &str = "get_project_history";
+const GET_ACTIVITY_EVIDENCE: &str = "get_activity_evidence";
+const GET_FOCUS_PATTERNS: &str = "get_focus_patterns";
+const GET_CONTEXT_SWITCHES: &str = "get_context_switches";
+const GET_AGENT_PRODUCTIVITY: &str = "get_agent_productivity";
+const GET_REWORK_ANALYSIS: &str = "get_rework_analysis";
+const GET_BEHAVIOR_TRENDS: &str = "get_behavior_trends";
 pub const GET_DAY_SCHEDULE: &str = "get_day_schedule";
 
 /// Activity tools, in catalog order.
-pub const ACTIVITY_TOOLS: [&str; 10] = [
+pub const ACTIVITY_TOOLS: [&str; 19] = [
     agent_tools::GET_ACTIVITY_TIMELINE,
     agent_tools::SEARCH_ACTIVITY,
     GET_ACTIVITY_STATS,
@@ -60,6 +67,15 @@ pub const ACTIVITY_TOOLS: [&str; 10] = [
     GET_DAY_SUMMARY,
     GET_DAY_PANELS,
     GET_DAY_SCHEDULE,
+    GET_CAPTURE_HEALTH,
+    GET_ACTIVITY_REPORT,
+    GET_PROJECT_HISTORY,
+    GET_ACTIVITY_EVIDENCE,
+    GET_FOCUS_PATTERNS,
+    GET_CONTEXT_SWITCHES,
+    GET_AGENT_PRODUCTIVITY,
+    GET_REWORK_ANALYSIS,
+    GET_BEHAVIOR_TRENDS,
 ];
 const DATA_TOOLS: [&str; 5] = [
     SEARCH_NOTES,
@@ -80,10 +96,6 @@ const DEFAULT_CODING_AGENT_BLOCKS: u64 = 20;
 const MAX_CODING_AGENT_BLOCKS: u64 = 50;
 const MAX_DAY_WORKSTREAMS: usize = 20;
 const MAX_DAY_HOUR_REPORTS: usize = 24;
-const MAX_WORKSTREAM_HOURS: usize = 24;
-const MAX_HOUR_ACTIVITIES: usize = 20;
-const DAY_SUMMARY_TEXT_MAX_CHARS: usize = 4_000;
-const DAY_SUMMARY_NARRATIVE_MAX_CHARS: usize = 20_000;
 /// How far back `get_active_session` looks for the session going on now.
 const ACTIVE_LOOKBACK_HOURS: i64 = 12;
 
@@ -145,7 +157,29 @@ impl ToolGroup for ReadTools {
                     "This tool is not enabled for the routine.",
                 ));
             }
-            call(ctx.data, name, arguments).await
+            let current = || {
+                use tauri::Manager;
+                match (ctx.app, &ctx.data.activity) {
+                    (
+                        Some(app),
+                        ActivityAccess::Open { settings, .. }
+                        | ActivityAccess::Linked { settings, .. },
+                    ) if is_activity_tool(name) => app
+                        .try_state::<crate::activity::ActivityState>()
+                        .and_then(|s| s.shared())
+                        .is_some_and(|shared| shared.settings() == *settings),
+                    _ => true,
+                }
+            };
+            let changed = || AppError::new("activity_changed", "Read the period again.");
+            if !current() {
+                return Err(changed());
+            }
+            let result = Box::pin(call(ctx, name, arguments)).await?;
+            if !current() {
+                return Err(changed());
+            }
+            Ok(result)
         })
     }
 }
@@ -211,7 +245,7 @@ fn descriptors(activity: &ActivityAccess) -> Vec<Value> {
         read_only(LIST_NOTE_TRANSCRIPTS, "List authoritative transcript records for a note, in recording order. Page long record text with textOffset.", json!({"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0},"textOffset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["id"],"additionalProperties":false})),
         read_only(
             LIST_DICTATIONS,
-            "List the user's recent Clovy dictations (kept for 7 days), newest first, optionally only those containing `query`.",
+            "List the user's recent Clovy dictations (limited by profile retention), newest first, optionally only those containing `query`.",
             json!({
                 "type": "object",
                 "properties": {
@@ -328,11 +362,27 @@ fn descriptors(activity: &ActivityAccess) -> Vec<Value> {
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         ),
     ]);
+    for tool in &mut tools {
+        if matches!(
+            tool["name"].as_str(),
+            Some(
+                LIST_APP_USAGE
+                    | GET_SESSION_DETAIL
+                    | LIST_CODING_AGENT_SESSIONS
+                    | GET_DAY_SUMMARY
+                    | GET_DAY_PANELS
+            )
+        ) {
+            tool["inputSchema"]["properties"]["cursor"] = json!({"type":"string"});
+        }
+    }
+    tools.extend(reports::descriptors());
     tools
 }
 
 /// Runs a known tool. Errors become `isError` tool results.
-async fn call(data: &McpData, name: &str, arguments: &Value) -> Result<Value, AppError> {
+async fn call(ctx: &ToolCtx<'_>, name: &str, arguments: &Value) -> Result<Value, AppError> {
+    let data = ctx.data;
     match name {
         SEARCH_NOTES => search_notes(data, arguments).await,
         GET_NOTE => get_note(data, arguments).await,
@@ -352,9 +402,34 @@ async fn call(data: &McpData, name: &str, arguments: &Value) -> Result<Value, Ap
                     ))
                 }
                 ActivityAccess::Unavailable(error) => return Err(error.clone()),
-                ActivityAccess::Open { store, settings } => (store, settings),
+                ActivityAccess::Open { store, settings }
+                | ActivityAccess::Linked {
+                    store, settings, ..
+                } => (store, settings),
             };
-            activity_tool(data, store, settings, name, arguments).await
+            if !settings.enabled {
+                return Err(AppError::new(
+                    "activity_capture_off",
+                    "Activity capture is off.",
+                ));
+            }
+            let revision = store
+                .data_revision()
+                .await
+                .map_err(|e| AppError::new("activity_read_failed", e.to_string()))?;
+            let value = Box::pin(activity_tool(ctx, store, settings, name, arguments))
+                .await
+                .map_err(|error| {
+                    if arguments.get("cursor").is_some() {
+                        pages::restart()
+                    } else {
+                        error
+                    }
+                })?;
+            if store.data_revision().await.ok() != Some(revision) {
+                return Err(AppError::new("activity_changed", "Read the period again."));
+            }
+            Ok(value)
         }
         _ => Err(AppError::new(
             "mcp_tool_unknown",
@@ -574,19 +649,22 @@ async fn list_dictations(data: &McpData, arguments: &Value) -> Result<Value, App
     let limit = bounded(arguments, "limit", 20, 1, 50);
     let offset = arguments.get("offset").and_then(Value::as_u64).unwrap_or(0);
     let needle = optional_text(arguments, "query");
+    let mut tx = data.notes.begin().await?;
+    let window = dictation_window(&mut tx, &data.profile, data.now).await?;
     let rows = query(
         "SELECT id, text, language, created_at FROM dictation_history
-         WHERE profile = ? AND created_at >= ? AND (? IS NULL OR text LIKE ? ESCAPE '\\')
-         ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+         WHERE profile = ? AND julianday(created_at) >= julianday(?) AND (? IS NULL OR text LIKE ? ESCAPE '\\')
+         ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ? OFFSET ?",
     )
     .bind(&data.profile)
-    .bind(dictation_history_cutoff_timestamp())
+    .bind(&window.available_from)
     .bind(needle)
     .bind(needle.map(like_pattern))
     .bind((limit + 1) as i64)
     .bind(i64::try_from(offset).unwrap_or(i64::MAX))
-    .fetch_all(&data.notes)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     let has_more = rows.len() as u64 > limit;
     let items: Vec<Value> = rows
         .into_iter()
@@ -608,7 +686,7 @@ async fn list_dictations(data: &McpData, arguments: &Value) -> Result<Value, App
         "offset": offset,
         "hasMore": has_more,
         "nextOffset": has_more.then_some(offset + limit),
-        "retentionDays": DICTATION_HISTORY_RETENTION_DAYS,
+        "retentionDays": window.retention_days,"availableFrom":window.available_from,
     }))
 }
 
@@ -685,63 +763,151 @@ async fn list_memories(data: &McpData, arguments: &Value) -> Result<Value, AppEr
     }))
 }
 
+async fn dictation_policy(data: &McpData, name: &str) -> Result<Option<(i64, i64, i64)>, AppError> {
+    if !matches!(
+        name,
+        GET_DAY_PANELS
+            | GET_ACTIVITY_REPORT
+            | GET_CAPTURE_HEALTH
+            | GET_PROJECT_HISTORY
+            | GET_ACTIVITY_EVIDENCE
+            | GET_FOCUS_PATTERNS
+            | GET_CONTEXT_SWITCHES
+            | GET_AGENT_PRODUCTIVITY
+            | GET_REWORK_ANALYSIS
+            | GET_BEHAVIOR_TRENDS
+    ) {
+        return Ok(None);
+    }
+    sqlx::query_as::query_as(
+        "SELECT days,floor_ms,revision FROM dictation_retention WHERE profile=?",
+    )
+    .bind(&data.profile)
+    .fetch_optional(&data.notes)
+    .await
+    .map_err(|_| pages::restart())
+}
+
 async fn activity_tool(
-    data: &McpData,
+    ctx: &ToolCtx<'_>,
     store: &ActivityStore,
     settings: &ActivitySettings,
     name: &str,
     arguments: &Value,
 ) -> Result<Value, AppError> {
-    let now = data.now;
-    if let Some(result) = agent_tools::dispatch(store, settings, name, arguments, now).await {
-        return result;
+    let data = ctx.data;
+    if name == GET_DAY_SCHEDULE {
+        return Ok(day_schedule(settings));
     }
-    match name {
+    let turn = ctx.binding.map(|b| {
+        json!([
+            b.session_id,
+            b.run_id,
+            b.data_partition,
+            b.surface,
+            b.attended,
+            format!("{:?}", b.cli),
+            format!("{:?}", b.safety_mode)
+        ])
+    });
+    let links = match &data.activity {
+        ActivityAccess::Linked {
+            scope, bindings, ..
+        } => json!([scope.owner(), scope.unavailable(), bindings]),
+        _ => Value::Null,
+    };
+    let policy = dictation_policy(data, name).await?;
+    let page = Page::start(
+        store,
+        settings,
+        name,
+        arguments,
+        data.now,
+        json!([data.profile, turn, links, policy]),
+    )
+    .await?;
+    let now = page.now;
+    let effective = page.settings(settings, data.now);
+    if agent_tools::is_activity_tool(name) {
+        return Box::pin(agent_tools::paged(store, &effective, name, arguments, page)).await;
+    }
+    let result = match name {
         GET_ACTIVITY_STATS => {
             let (from, to) = range(arguments, &SystemZone, now)?;
-            let view = view(store, settings, from, to, now).await?;
+            let view = agent_tools::view(store, &effective, (from, to), &page).await?;
             let mut value = stats_json(&view.stats);
+            value["originExpired"] = json!(view.report.origin_expired);
             value["from"] = json!(local_at(from));
             value["to"] = json!(local_at(to));
             Ok(value)
         }
-        GET_ACTIVE_SESSION => active_session(store, settings, now).await,
-        LIST_APP_USAGE => app_usage(store, settings, arguments, now).await,
-        GET_SESSION_DETAIL => session_detail(store, settings, arguments, now).await,
-        LIST_CODING_AGENT_SESSIONS => coding_agent_sessions(store, settings, arguments, now).await,
-        GET_DAY_SUMMARY => day_summary(store, settings, arguments, now).await,
-        GET_DAY_PANELS => day_panels(data, store, settings, arguments).await,
-        GET_DAY_SCHEDULE => Ok(day_schedule(settings)),
-        _ => Err(AppError::new(
-            "mcp_tool_unknown",
-            format!("Unknown activity tool `{name}`."),
-        )),
+        GET_ACTIVE_SESSION => active_session(store, settings, &page).await,
+        LIST_APP_USAGE => {
+            let limit = bounded(arguments, "limit", DEFAULT_APP_USAGE, 1, MAX_APP_USAGE) as usize;
+            let result = app_usage(store, &effective, arguments, &page).await?;
+            page.finish(result, &[("/apps", limit)])
+        }
+        GET_SESSION_DETAIL => {
+            let result = session_detail(store, &effective, arguments, &page).await?;
+            page.finish(
+                result,
+                &[(
+                    "/windows",
+                    crate::activity::timeline::db::DETAIL_WINDOWS as usize,
+                )],
+            )
+        }
+        LIST_CODING_AGENT_SESSIONS => {
+            let limit = bounded(
+                arguments,
+                "limit",
+                DEFAULT_CODING_AGENT_BLOCKS,
+                1,
+                MAX_CODING_AGENT_BLOCKS,
+            ) as usize;
+            let result = coding_agent_sessions(store, &effective, arguments, &page).await?;
+            page.finish(result, &[("/blocks", limit)])
+        }
+        GET_DAY_SUMMARY | GET_DAY_PANELS => {
+            let mut args = arguments.clone();
+            args["date"] = json!(parse_day_argument(arguments, now)?);
+            if name == GET_DAY_SUMMARY {
+                let result =
+                    day_summary(store, settings, &data.profile, &args, data.now, &page).await?;
+                page.finish(
+                    result,
+                    &[
+                        ("/workstreams", MAX_DAY_WORKSTREAMS),
+                        ("/hourReports", MAX_DAY_HOUR_REPORTS),
+                    ],
+                )
+            } else {
+                let result = day_panels(data, store, settings, &args, &page).await?;
+                page.finish(result, &[("/panels/workstreams", MAX_DAY_WORKSTREAMS)])
+            }
+        }
+        _ => Box::pin(reports::read(ctx, store, &effective, name, arguments, page)).await,
+    }?;
+    if dictation_policy(data, name).await? != policy {
+        return Err(pages::restart());
     }
-}
-
-async fn view(
-    store: &ActivityStore,
-    settings: &ActivitySettings,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> Result<TimelineView, AppError> {
-    timeline_view(store, settings, from, to, now)
-        .await
-        .map_err(|error| AppError::new("activity_timeline_failed", error.to_string()))
+    Ok(result)
 }
 
 async fn active_session(
     store: &ActivityStore,
     settings: &ActivitySettings,
-    now: DateTime<Utc>,
+    page: &Page,
 ) -> Result<Value, AppError> {
-    let view = view(
+    let now = page.now;
+    let view = agent_tools::view(
         store,
         settings,
-        now - Duration::hours(ACTIVE_LOOKBACK_HOURS),
-        now + Duration::minutes(1),
-        now,
+        (
+            now - Duration::hours(ACTIVE_LOOKBACK_HOURS),
+            now + Duration::minutes(1),
+        ),
+        page,
     )
     .await?;
     let active = view.sessions.iter().rev().find(|session| session.active);
@@ -758,14 +924,19 @@ async fn app_usage(
     store: &ActivityStore,
     settings: &ActivitySettings,
     arguments: &Value,
-    now: DateTime<Utc>,
+    page: &Page,
 ) -> Result<Value, AppError> {
+    let now = page.now;
     let (from, to) = range(arguments, &SystemZone, now)?;
-    let limit = bounded(arguments, "limit", DEFAULT_APP_USAGE, 1, MAX_APP_USAGE) as usize;
-    let view = view(store, settings, from, to, now).await?;
+
+    let view = agent_tools::view(store, settings, (from, to), page).await?;
     let mut apps: Vec<(String, i64, u32)> = Vec::new();
+    let mut owned = std::collections::HashMap::<i64, i64>::new();
+    for &(id, a, b) in &view.report.owned {
+        *owned.entry(id).or_default() += b - a;
+    }
     for session in &view.sessions {
-        let ms = stats::clipped_ms(&session.started_at, &session.ended_at, from, to);
+        let ms = owned.get(&session.id).copied().unwrap_or_default();
         if ms == 0 {
             continue;
         }
@@ -782,13 +953,13 @@ async fn app_usage(
     Ok(json!({
         "from": local_at(from),
         "to": local_at(to),
-        "apps": apps.iter().take(limit).map(|(app, ms, sessions)| json!({
+        "apps": apps.iter().map(|(app, ms, sessions)| json!({
             "app": app,
             "minutes": minutes(*ms),
             "sessions": sessions,
         })).collect::<Vec<_>>(),
         "totalApps": total_apps,
-        "truncated": total_apps > limit,
+
     }))
 }
 
@@ -796,8 +967,9 @@ async fn session_detail(
     store: &ActivityStore,
     settings: &ActivitySettings,
     arguments: &Value,
-    now: DateTime<Utc>,
+    page: &Page,
 ) -> Result<Value, AppError> {
+    let now = page.now;
     let id = arguments
         .get("id")
         .and_then(Value::as_i64)
@@ -808,7 +980,7 @@ async fn session_detail(
             "This session is not in the activity history.",
         )
     };
-    let detail = visible_session_detail(store, settings, id, now)
+    let detail = detail_at(store, settings, id, now, Some(page.cut))
         .await
         .map_err(|error| AppError::new("activity_session_failed", error.to_string()))?
         .ok_or_else(missing)?;
@@ -838,27 +1010,29 @@ async fn coding_agent_sessions(
     store: &ActivityStore,
     settings: &ActivitySettings,
     arguments: &Value,
-    now: DateTime<Utc>,
+    page: &Page,
 ) -> Result<Value, AppError> {
+    let now = page.now;
     let (from, to) = range(arguments, &SystemZone, now)?;
-    let limit = bounded(
-        arguments,
-        "limit",
-        DEFAULT_CODING_AGENT_BLOCKS,
-        1,
-        MAX_CODING_AGENT_BLOCKS,
-    ) as usize;
     let floor = retention_floor(settings, now);
     let mut blocks = store
         .enabled_coding_agent_blocks_between(&settings.coding_agents, from.max(floor), to)
         .await
         .map_err(|error| AppError::new("coding_agents_read_failed", error.to_string()))?;
-    blocks.reverse();
+    blocks.retain(|b| {
+        crate::activity::store::parse_time(&b.started_at).is_some_and(|at| at >= floor)
+    });
+    blocks.retain(|b| b.id <= page.cut.blocks);
+    blocks.sort_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
     let total = blocks.len();
     Ok(json!({
         "from": local_at(from),
         "to": local_at(to),
-        "blocks": blocks.iter().take(limit).map(|block| json!({
+        "blocks": blocks.iter().map(|block| json!({
             "id": block.id,
             "agent": block.source.display_name(),
             "source": block.source.as_str(),
@@ -875,7 +1049,7 @@ async fn coding_agent_sessions(
             "firstPrompt": if block.summary.is_none() { block.first_prompt.as_deref() } else { None },
         })).collect::<Vec<_>>(),
         "totalBlocks": total,
-        "truncated": total > limit,
+
     }))
 }
 
@@ -897,7 +1071,8 @@ fn parse_day_argument(arguments: &Value, now: DateTime<Utc>) -> Result<NaiveDate
 
 /// Whether `day` ends before the retention floor: its activity is gone.
 fn past_retention(settings: &ActivitySettings, day: NaiveDate, now: DateTime<Utc>) -> bool {
-    day < retention_floor(settings, now)
+    day < settings
+        .floor(crate::activity::settings::Layer::Daily, now)
         .with_timezone(&Local)
         .date_naive()
 }
@@ -905,8 +1080,10 @@ fn past_retention(settings: &ActivitySettings, day: NaiveDate, now: DateTime<Utc
 async fn day_summary(
     store: &ActivityStore,
     settings: &ActivitySettings,
+    profile: &str,
     arguments: &Value,
     now: DateTime<Utc>,
+    page: &Page,
 ) -> Result<Value, AppError> {
     let target_date = parse_day_argument(arguments, now)?;
     let day_key = target_date.format("%Y-%m-%d").to_string();
@@ -925,136 +1102,76 @@ async fn day_summary(
         }));
     }
 
-    let summary = crate::day_intelligence::db::summary_of_day(store, &day_key)
-        .await
-        .map_err(|error| AppError::new("activity_day_summary_failed", error.to_string()))?;
-    let workstreams = crate::day_intelligence::db::workstreams_of_day(store, &day_key)
-        .await
-        .map_err(|error| AppError::new("activity_day_summary_failed", error.to_string()))?;
-    let hour_reports = crate::day_intelligence::db::hour_reports_of_day(store, &day_key)
-        .await
-        .map_err(|error| AppError::new("activity_day_summary_failed", error.to_string()))?;
-
-    let (summary_value, summary_truncated) = match summary {
-        Some(s) => {
-            let (narrative, narr_trunc) = clip(&s.narrative, DAY_SUMMARY_NARRATIVE_MAX_CHARS);
-            let (headline, head_trunc) = clip(&s.headline, 500);
-            let mut val = serde_json::to_value(&s).unwrap_or_default();
-            if narr_trunc {
-                val["narrative"] = json!(narrative);
-            }
-            if head_trunc {
-                val["headline"] = json!(headline);
-            }
-            let is_trunc = narr_trunc || head_trunc;
-            val["truncated"] = json!(is_trunc);
-            (val, is_trunc)
+    use crate::activity::settings::Layer;
+    if let Some((from, to)) =
+        crate::day_intelligence::schedule::day_bounds(&SystemZone, target_date)
+    {
+        if from < retention_floor(settings, now).max(settings.floor(Layer::Daily, now)) {
+            let view = crate::activity::timeline::summary_view(
+                store,
+                settings,
+                from,
+                to,
+                now,
+                Layer::Daily,
+            )
+            .await
+            .map_err(|e| AppError::new("activity_day_summary_failed", e.to_string()))?;
+            return Ok(
+                json!({"date":day_key,"state":"origin_expired","originExpired":true,"foregroundMs":view.report.foreground_ms,
+                "summary":Value::Null,"workstreams":[],"hourReports":[],"totalWorkstreams":0,"totalHourReports":0,"truncated":false}),
+            );
         }
-        None => (Value::Null, false),
-    };
+    }
+    // Apply the same partition, policy and revision gate as Today before
+    // reading stored text. Reuse the existing empty response contract.
+    if !crate::day_intelligence::db::history_matches(
+        store,
+        &day_key,
+        &pipeline::policy(settings, profile),
+    )
+    .await
+    .map_err(|error| AppError::new("activity_day_summary_failed", error.to_string()))?
+    {
+        return Ok(json!({
+            "date":day_key, "state":"not_generated",
+            "reason":"No current summary is available in this scope.",
+            "summary":Value::Null,"workstreams":[],"hourReports":[],
+            "totalWorkstreams":0,"totalHourReports":0,"truncated":false
+        }));
+    }
 
-    let total_workstreams = workstreams.len();
-    let mut workstreams_truncated = total_workstreams > MAX_DAY_WORKSTREAMS;
-    let workstreams_json: Vec<Value> = workstreams
-        .into_iter()
-        .take(MAX_DAY_WORKSTREAMS)
-        .map(|ws| {
-            let (title, title_trunc) = clip(&ws.title, 500);
-            let (summary, summary_trunc) = clip(&ws.summary, DAY_SUMMARY_TEXT_MAX_CHARS);
-            let total_hours = ws.hours.len();
-            let hours_truncated = total_hours > MAX_WORKSTREAM_HOURS;
-            let mut any_hour_note_trunc = false;
-            let hours_json: Vec<Value> = ws
-                .hours
-                .into_iter()
-                .take(MAX_WORKSTREAM_HOURS)
-                .map(|h| {
-                    let (note, note_trunc) = clip(&h.note, 500);
-                    if note_trunc {
-                        any_hour_note_trunc = true;
-                    }
-                    json!({
-                        "hour": h.hour,
-                        "minutes": h.minutes,
-                        "seconds": h.seconds,
-                        "note": note,
-                        // Bounds of the measured sessions the hour's work was
-                        // located in (where, not how long); null when only the
-                        // hour is known. `locatedSeconds` of `seconds` are
-                        // covered by them; rounded minutes remain available.
-                        "periods": h.periods,
-                        "locatedMinutes": h.located_minutes,
-                        "locatedSeconds": h.located_seconds,
-                        "truncated": note_trunc,
-                    })
-                })
-                .collect();
-            let item_trunc = title_trunc || summary_trunc || hours_truncated || any_hour_note_trunc;
-            if item_trunc {
-                workstreams_truncated = true;
-            }
-            json!({
-                "id": ws.id,
-                "title": title,
-                "summary": summary,
-                "minutes": ws.minutes,
-                "seconds": ws.seconds,
-                "hours": hours_json,
-                "truncated": item_trunc,
-            })
-        })
-        .collect();
+    let summary = crate::day_intelligence::db::summary_through(store, &day_key, page.cut.summaries)
+        .await
+        .map_err(|error| AppError::new("activity_day_summary_failed", error.to_string()))?;
+    let workstreams =
+        crate::day_intelligence::db::workstreams_through(store, &day_key, page.cut.stream_hours)
+            .await
+            .map_err(|error| AppError::new("activity_day_summary_failed", error.to_string()))?;
+    let hour_reports =
+        crate::day_intelligence::db::hour_reports_through(store, &day_key, page.cut.hour_reports)
+            .await
+            .map_err(|error| AppError::new("activity_day_summary_failed", error.to_string()))?;
 
+    let mut summary_value = json!(summary);
+    if summary_value.is_object() {
+        summary_value["truncated"] = json!(false);
+    }
+    let workstreams_json:Vec<_>=workstreams.into_iter().filter(|w|w.id<=page.cut.streams).map(|ws|{
+        let hours=ws.hours.iter().map(|h|json!({"hour":h.hour,"minutes":h.minutes,"seconds":h.seconds,"note":h.note,
+            "periods":h.periods,"locatedMinutes":h.located_minutes,"locatedSeconds":h.located_seconds,"truncated":false})).collect::<Vec<_>>();
+        json!({"id":ws.id,"title":ws.title,"summary":ws.summary,"minutes":ws.minutes,"seconds":ws.seconds,"hours":hours,"truncated":false})
+    }).collect();
+    let total_workstreams = workstreams_json.len();
     let total_reports = hour_reports.len();
-    let mut reports_truncated = total_reports > MAX_DAY_HOUR_REPORTS;
-    let reports_json: Vec<Value> = hour_reports
-        .into_iter()
-        .take(MAX_DAY_HOUR_REPORTS)
-        .map(|hr| {
-            let (summary, summary_trunc) = clip(&hr.summary, DAY_SUMMARY_TEXT_MAX_CHARS);
-            let total_activities = hr.activities.len();
-            let activities_truncated = total_activities > MAX_HOUR_ACTIVITIES;
-            let mut any_desc_trunc = false;
-            let activities_json: Vec<Value> = hr
-                .activities
-                .into_iter()
-                .take(MAX_HOUR_ACTIVITIES)
-                .map(|a| {
-                    let (desc, desc_trunc) = clip(&a.description, 500);
-                    if desc_trunc {
-                        any_desc_trunc = true;
-                    }
-                    json!({
-                        "description": desc,
-                        "minutes": a.minutes,
-                        "seconds": a.seconds.unwrap_or_else(|| a.minutes * 60),
-                        // Bounds of the measured sessions the activity
-                        // happened in, or null when only the hour is known.
-                        "periods": a.periods,
-                        "truncated": desc_trunc,
-                    })
-                })
-                .collect();
-            let item_trunc = summary_trunc || activities_truncated || any_desc_trunc;
-            if item_trunc {
-                reports_truncated = true;
-            }
-            json!({
-                "hour": hr.hour,
-                "startedAt": hr.started_at,
-                "endedAt": hr.ended_at,
-                "activeMinutes": hr.active_minutes,
-                "summary": summary,
-                "activities": activities_json,
-                "provider": hr.provider,
-                "generatedAt": hr.generated_at,
-                "truncated": item_trunc,
-            })
-        })
-        .collect();
-
+    let reports_json:Vec<_>=hour_reports.into_iter().map(|hr|{
+        let activities=hr.activities.iter().map(|a|json!({"description":a.description,"minutes":a.minutes,
+            "seconds":a.seconds.unwrap_or_else(||a.minutes*60),"periods":a.periods,"truncated":false})).collect::<Vec<_>>();
+        json!({"hour":hr.hour,"startedAt":hr.started_at,"endedAt":hr.ended_at,"activeMinutes":hr.active_minutes,
+            "summary":hr.summary,"activities":activities,"provider":hr.provider,"generatedAt":hr.generated_at,"truncated":false})
+    }).collect();
     let has_summary = !summary_value.is_null();
-    let any_truncated = summary_truncated || workstreams_truncated || reports_truncated;
+
     let mut result = json!({
         "date": day_key,
         "state": if has_summary { "ready" } else { "not_generated" },
@@ -1063,7 +1180,7 @@ async fn day_summary(
         "hourReports": reports_json,
         "totalWorkstreams": total_workstreams,
         "totalHourReports": total_reports,
-        "truncated": any_truncated,
+        "truncated": false,
     });
     if !has_summary {
         result["reason"] = json!("No summary has been generated for this date yet.");
@@ -1082,6 +1199,24 @@ struct McpDaySources<'a> {
 }
 
 impl DaySources for McpDaySources<'_> {
+    fn partition(&self) -> String {
+        self.profile.to_owned()
+    }
+    fn dictations<'a>(
+        &'a self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        zone: &'a dyn LocalZone,
+    ) -> BoxFuture<'a, Vec<crate::day_intelligence::sources::DictationNote>> {
+        Box::pin(crate::day_intelligence::sources::dictations_between(
+            self.notes,
+            self.profile,
+            from,
+            to,
+            zone,
+            self.now,
+        ))
+    }
     fn meetings<'a>(
         &'a self,
         from: DateTime<Utc>,
@@ -1128,6 +1263,7 @@ async fn day_panels(
     store: &ActivityStore,
     settings: &ActivitySettings,
     arguments: &Value,
+    page: &Page,
 ) -> Result<Value, AppError> {
     let day = parse_day_argument(arguments, data.now)?;
     let day_key = day.format("%Y-%m-%d").to_string();
@@ -1152,7 +1288,7 @@ async fn day_panels(
         zone: &SystemZone,
         now: data.now,
     };
-    let (_, _, _, panels) = pipeline::day_view(&context, day)
+    let (_, _, _, mut panels) = pipeline::day_view(&context, day)
         .await
         .map_err(|error| AppError::new("activity_day_panels_failed", error.to_string()))?;
     let mut totals = stats_json(&TimelineStatsDto {
@@ -1162,7 +1298,10 @@ async fn day_panels(
         top_apps: panels.top_apps,
         categories: panels.categories,
     });
+    panels.workstreams.retain(|w| w.id <= page.cut.streams);
     let total_workstreams = panels.workstreams.len();
+    totals["dictationCount"] = json!(panels.dictation_count);
+    totals["originExpired"] = json!(panels.measurement.origin_expired);
     totals["hours"] = json!(panels
         .hours
         .iter()
@@ -1171,10 +1310,9 @@ async fn day_panels(
     totals["workstreams"] = json!(panels
         .workstreams
         .iter()
-        .take(MAX_DAY_WORKSTREAMS)
         .map(|workstream| json!({
             "id": workstream.id,
-            "title": clip(&workstream.title, 500).0,
+            "title": workstream.title,
             "minutes": workstream.minutes,
             "seconds": workstream.seconds,
         }))

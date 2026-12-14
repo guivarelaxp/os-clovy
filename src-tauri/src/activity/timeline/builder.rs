@@ -6,7 +6,7 @@
 //! A frame is *useful* when something changed since the previous frame (app,
 //! window, URL, or text) or the user gave input around it. Unchanged frames
 //! without input are *idle*: they extend nothing, and when they fill most of a
-//! gap the gap is idle rather than system sleep (no frames at all).
+//! gap the gap is idle. Silence alone has unknown cause.
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,8 @@ impl OpenSession {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuilderState {
+    #[serde(default)]
+    pub locked_since: Option<DateTime<Utc>>,
     pub open: Option<OpenSession>,
     pub last_frame: Option<FrameMark>,
     pub last_useful_at: Option<DateTime<Utc>>,
@@ -109,6 +111,12 @@ impl FrameMark {
 pub enum GapKind {
     Idle,
     Sleep,
+    Locked,
+    Unknown,
+    Permissions,
+    Error,
+    Excluded,
+    Off,
     Paused,
 }
 
@@ -116,7 +124,13 @@ impl GapKind {
     pub fn as_db(self) -> &'static str {
         match self {
             GapKind::Idle => "idle",
-            GapKind::Sleep => "sleep",
+            GapKind::Sleep => "suspended",
+            GapKind::Locked => "locked",
+            GapKind::Unknown => "unknown",
+            GapKind::Permissions => "permissions",
+            GapKind::Error => "error",
+            GapKind::Excluded => "excluded",
+            GapKind::Off => "off",
             GapKind::Paused => "paused",
         }
     }
@@ -125,7 +139,14 @@ impl GapKind {
         match value {
             "idle" => GapKind::Idle,
             "paused" => GapKind::Paused,
-            _ => GapKind::Sleep,
+            "suspended" => GapKind::Sleep,
+            "locked" => GapKind::Locked,
+            "permissions" => GapKind::Permissions,
+            "error" => GapKind::Error,
+            "excluded" => GapKind::Excluded,
+            "off" => GapKind::Off,
+            // The historical "sleep" label included missing frames.
+            _ => GapKind::Unknown,
         }
     }
 }
@@ -190,7 +211,7 @@ fn away_platform(frame: &StoredFrame) -> Option<AwayPlatform> {
 }
 
 /// Classifies `[from, to)`: a capture pause covering at least half of it,
-/// else idle when idle frames cover at least half, else system sleep.
+/// else idle when idle frames cover at least half, else unknown.
 pub fn classify_gap(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
@@ -223,7 +244,7 @@ pub fn classify_gap(
         None if i64::from(idle_frames) * FRAME_SPAN.num_milliseconds() * 2 >= total => {
             (GapKind::Idle, None)
         }
-        None => (GapKind::Sleep, None),
+        None => (GapKind::Unknown, None),
     };
     GapRecord {
         started_at: from,
@@ -268,23 +289,36 @@ pub fn push_frame(
         *state = BuilderState::default();
     }
 
+    if away_platform(frame).is_some() {
+        if state.locked_since.is_none() {
+            interrupt(state, at, out);
+            state.locked_since = Some(at);
+        }
+        state.last_frame = Some(FrameMark::of(frame, at));
+        return;
+    }
+    if let Some(started_at) = state.locked_since.take() {
+        if at > started_at {
+            out.push(TimelineEvent::Gap(GapRecord {
+                started_at,
+                ended_at: at,
+                kind: GapKind::Locked,
+                pause_reason: None,
+            }));
+        }
+        state.last_frame = None;
+    }
     let previous = state.last_frame.as_ref();
     let window_changed = previous.map_or(true, |last| !last.same_window(frame));
     let text_changed = previous.map_or(true, |last| last.text_id != frame.text_id);
     let system_input_near = frame
         .input_idle_ms
         .is_some_and(|idle| idle <= (FRAME_SPAN + INPUT_AFTER).num_milliseconds() as u64);
-    let away = away_platform(frame);
-    let useful = away.is_none()
-        && (window_changed || text_changed || signals.input_near(at) || system_input_near);
+    let useful = window_changed || text_changed || signals.input_near(at) || system_input_near;
     state.last_frame = Some(FrameMark::of(frame, at));
 
     if !useful {
-        // Windows lock descriptors are absent time, not a visible idle desktop.
-        // Keep the existing macOS frame-density behavior.
-        if away != Some(AwayPlatform::Windows) {
-            state.idle_frames = state.idle_frames.saturating_add(1);
-        }
+        state.idle_frames = state.idle_frames.saturating_add(1);
         if let Some(open) = state.open.as_mut() {
             open.frame_count += 1;
             open.idle_frame_count += 1;
@@ -337,7 +371,7 @@ pub fn push_frame(
     } else {
         if let Some(mut open) = state.open.take() {
             // Contiguous switch: the old session lasts until the new frame.
-            open.ended_at = open.ended_at.max(at);
+            open.ended_at = at.max(open.started_at);
             out.push(TimelineEvent::Closed(open));
         }
         let open = OpenSession {
@@ -366,6 +400,16 @@ pub fn push_frame(
     state.idle_frames = 0;
 }
 
+/// A confirmed interruption ends the interval even when the next
+/// foreground frame names the same app. No frame spans a privacy boundary.
+pub(super) fn interrupt(state: &mut BuilderState, at: DateTime<Utc>, out: &mut Vec<TimelineEvent>) {
+    if let Some(mut session) = state.open.take() {
+        session.ended_at = at.max(session.started_at).min(session.ended_at);
+        out.push(TimelineEvent::Closed(session));
+    }
+    *state = BuilderState::default();
+}
+
 /// Closes the open session once `now` is past the gap threshold after its
 /// last useful frame (the Mac slept, capture paused, or the user left).
 pub fn expire(state: &mut BuilderState, now: DateTime<Utc>, out: &mut Vec<TimelineEvent>) {
@@ -387,6 +431,14 @@ pub fn ongoing_gap(
     now: DateTime<Utc>,
     pauses: &[PauseSpan],
 ) -> Option<GapRecord> {
+    if let Some(started_at) = state.locked_since {
+        return (now > started_at).then_some(GapRecord {
+            started_at,
+            ended_at: now,
+            kind: GapKind::Locked,
+            pause_reason: None,
+        });
+    }
     let from = state.last_useful_at? + FRAME_SPAN;
     let session_live = state
         .open
@@ -562,7 +614,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn mac_sleep_becomes_a_sleep_gap_outside_every_session() {
+    fn silence_becomes_an_unknown_gap_outside_every_session() {
         let mut id = 0;
         let mut frames = run(&mut id, at(11, 0, 0), 1800, "Code", "a \u{2014} p", None);
         frames.extend(run(
@@ -576,7 +628,7 @@ pub(super) mod tests {
         let (_, events) = feed(&frames, &BatchSignals::default());
         let gaps = gaps(&events);
         assert_eq!(gaps.len(), 1);
-        assert_eq!(gaps[0].kind, GapKind::Sleep);
+        assert_eq!(gaps[0].kind, GapKind::Unknown);
         assert_eq!(gaps[0].started_at, at(12, 0, 0));
         assert_eq!(gaps[0].ended_at, at(13, 10, 0));
         let closed = closed(&events);
@@ -671,12 +723,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn windows_lock_samples_count_as_away_without_changing_macos_gap_semantics() {
+    fn confirmed_lock_samples_are_away_on_both_platforms() {
         for (app, expected) in [
-            ("LockApp.exe", GapKind::Sleep),
-            ("LogonUI.exe", GapKind::Sleep),
-            ("loginwindow", GapKind::Idle),
-            ("ScreenSaverEngine", GapKind::Idle),
+            ("LockApp.exe", GapKind::Locked),
+            ("LogonUI.exe", GapKind::Locked),
+            ("loginwindow", GapKind::Locked),
+            ("ScreenSaverEngine", GapKind::Locked),
         ] {
             let mut frames = vec![frame(1, at(10, 0, 0), "Code", "main.rs", None, 1)];
             frames.extend((0..600).map(|index| StoredFrame {
@@ -821,7 +873,7 @@ pub(super) mod tests {
         }];
         assert_eq!(
             classify_gap(at(14, 0, 2), at(14, 20, 2), 0, &short).kind,
-            GapKind::Sleep
+            GapKind::Unknown
         );
     }
 
@@ -870,5 +922,51 @@ pub(super) mod tests {
             .collect();
         assert_eq!(apps, vec!["Code", "Slack", "Slack"]);
         assert_eq!(state.open.unwrap().started_at, at(10, 20, 0));
+    }
+
+    #[test]
+    fn precision_boundary_short_switch_has_two_transitions_and_no_overlap() {
+        let t = at(9, 0, 0);
+        let frames = [(0, "A"), (400, "B"), (450, "B"), (1000, "A"), (2000, "A")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (ms, name))| {
+                frame(
+                    i as i64 + 1,
+                    t + Duration::milliseconds(ms),
+                    name,
+                    name,
+                    None,
+                    1,
+                )
+            })
+            .collect::<Vec<_>>();
+        let (state, events) = feed(&frames, &BatchSignals::default());
+        let sessions = closed(&events);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].duration().num_milliseconds(), 400);
+        assert_eq!(sessions[1].duration().num_milliseconds(), 600);
+        assert_eq!(sessions[1].ended_at, state.open.unwrap().started_at);
+    }
+
+    #[test]
+    fn precision_no_suspension_from_silence_or_legacy_sleep() {
+        let missing = classify_gap(at(10, 0, 0), at(10, 12, 0), 0, &[]);
+        for kind in [missing.kind, GapKind::from_db("sleep")] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), "unknown");
+        }
+    }
+
+    #[test]
+    fn precision_lock_is_immediate_even_before_first_useful_frame() {
+        for app in ["LockApp", "LogonUI", "loginwindow"] {
+            let frames = [StoredFrame {
+                input_idle_ms: Some(0),
+                ..frame(1, at(10, 0, 0), app, "", None, 1)
+            }];
+            let (state, _) = feed(&frames, &BatchSignals::default());
+            let gap = ongoing_gap(&state, at(10, 0, 2), &[]).expect("confirmed lock");
+            assert_eq!(serde_json::to_value(gap.kind).unwrap(), "locked");
+        }
     }
 }

@@ -353,16 +353,25 @@ revoked routine authorization hides these reads and denies their calls.
 | `list_note_transcripts` | `id`, `offset`, `textOffset`, `limit` | Authoritative transcripts across sessions/sources and legacy records, with identity, status, error, creation and timing; continuation offsets include long text. Replaced aggregates are excluded by session/source identity, never text deduplication. Generation shares the same selection. |
 | `list_dictations` | `query`, `limit` (1-50, default 20), `offset` | Dictations of the last 7 days, newest first, text up to 4,000 characters each, `hasMore`/`nextOffset` |
 | `list_memories` | `projectId`, `includeGlobal`, `limit` (1-20, default 8), `offset` | Same as the agent tool; refuses while memory is off (globally or for the project) |
-| `get_activity_timeline` | `from`, `to` | Complete session and gap records overlapping `[from, to)`; stats count time clipped to that interval. Active state is materialized by the activity ETL, approximately every 30 seconds. At most 300 sessions/gaps; see `truncated`. |
-| `search_activity` | `query`, `from`, `to`, `limit` (1-50) | The agent tool: moments, app, window, URL, snippet |
+| `get_activity_timeline` | `from`, `to`, `cursor` | Session and gap records clipped to `[from, to)`. Statistics cover the whole interval. Active state is materialized by the activity ETL, approximately every 30 seconds. At most 300 of each per page. See `truncated` and `nextCursor`. |
+| `search_activity` | `query`, `from`, `to`, `limit` (1-50), `cursor` | The agent tool: moments, app, window, URL, snippet |
 | `get_activity_stats` | `from`, `to` | Focused, idle, away minutes, top 5 apps, minutes per category |
 | `get_active_session` | none | The session in progress and the ongoing gap (looking back 12 hours); `lastSession` when nothing is active |
-| `list_app_usage` | `from`, `to`, `limit` (1-100, default 20) | Minutes and session count per app, most used first, `totalApps`, `truncated` |
-| `get_session_detail` | `id` | Session, its windows and URLs (windows on excluded domains dropped, and the text excerpt with them), text excerpt; sessions excluded or past retention are "not found" |
-| `list_coding_agent_sessions` | `from`, `to`, `limit` (1-50, default 20) | Coding-agent blocks overlapping the period ([coding-agent-sessions.md](coding-agent-sessions.md)), newest first: id, agent, source, session id, project, title, start and end, `activeMinutes`, prompts, replies, state, summary (else `firstPrompt`); only sources turned on in Settings, Activity and blocks within the retention period; never the transcript or the working directory; `totalBlocks`, `truncated` |
-| `get_day_summary` | `date` (optional local `YYYY-MM-DD`, default today) | Day summary (headline, narrative, insights, standup: done, inProgress, blockers, hoursCovered, locale, provider, trigger, generatedAt), workstreams (each hour with `periods` `[{startedAt, endedAt}]`, the bounds of the measured sessions its work was located in, not its duration, or null when only the hour is known, and `locatedMinutes`, the minutes those periods cover), and hour reports (each activity with its `periods`, same shape, or null); `summary: null` with `state: "not_generated"` when none exists yet; respects retention |
-| `get_day_panels` | `date` (optional local `YYYY-MM-DD`, default today) | The summary's panels as the "Today" view draws them (`pipeline::day_view`, [day-intelligence.md](day-intelligence.md)), recomputed at each call: `focusedMinutes`, `idleMinutes`, `awayMinutes`, `topApps`, `categories`, `hours` (`[{hour: "YYYY-MM-DDTHH", focusedMinutes}]`, every local hour of the day), `workstreams` (`[{id, title, minutes}]`, 20 at most, `totalWorkstreams`, `truncated`), `meetings` (`count`, `minutes` of the recorded notes of the open data partition), `codingAgents` (`blocks`, `activeMinutes` of the sources turned on, prorated to the day); activity and blocks before the retention floor are left out, and a date before it answers `state: "past_retention"` with `panels: null` |
+| `list_app_usage` | `from`, `to`, `limit` (1-100, default 20), `cursor` | Minutes and session count per app, most used first, `totalApps`, `truncated` |
+| `get_session_detail` | `id`, `cursor` | Session, its windows and URLs (windows on excluded domains dropped, and the text excerpt with them), text excerpt; sessions excluded or past retention are "not found" |
+| `list_coding_agent_sessions` | `from`, `to`, `limit` (1-50, default 20), `cursor` | Coding-agent blocks overlapping the period ([coding-agent-sessions.md](coding-agent-sessions.md)), newest first: id, agent, source, session id, project, title, start and end, `activeMinutes`, prompts, replies, state, summary (else `firstPrompt`); only sources turned on in Settings, Activity and blocks within the retention period; never the transcript or the working directory; `totalBlocks`, `truncated` |
+| `get_day_summary` | `date` (optional local `YYYY-MM-DD`, default today), `cursor` | Day summary (headline, narrative, insights, standup: done, inProgress, blockers, hoursCovered, locale, provider, trigger, generatedAt), workstreams (each hour with `periods` `[{startedAt, endedAt}]`, the bounds of the measured sessions its work was located in, not its duration, or null when only the hour is known, and `locatedMinutes`, the minutes those periods cover), and hour reports (each activity with its `periods`, same shape, or null); `summary: null` with `state: "not_generated"` when none exists yet; respects retention |
+| `get_day_panels` | `date` (optional local `YYYY-MM-DD`, default today), `cursor` | The summary's panels as the "Today" view draws them (`pipeline::day_view`, [day-intelligence.md](day-intelligence.md)), recomputed at each call: `focusedMinutes`, `idleMinutes`, `awayMinutes`, `topApps`, `categories`, `hours` (`[{hour: "YYYY-MM-DDTHH", focusedMinutes}]`, every local hour of the day), `workstreams` (`[{id, title, minutes}]`, 20 at most, `totalWorkstreams`, `truncated`), `meetings` (`count`, `minutes` of the recorded notes of the open data partition), `codingAgents` (`blocks`, `activeMinutes` of the sources turned on, prorated to the day); activity and blocks before the retention floor are left out, and a date before it answers `state: "past_retention"` with `panels: null` |
 | `get_day_schedule` | none | `summaryTime` (local `HH:MM` the day summary is written), `notifications` (`enabled`, `quietHours`: `enabled`, `start`, `end`) from Settings, Activity |
+| `get_capture_health` | Period, `cursor` | Capture intervals, reasons, gaps, coverage by level and current diagnostics when available |
+| `get_activity_report` | Period, `view`, `app`, `project`, `tag`, `cursor` | Totals and one of `report` (default), `events`, `sessions`, `tags` |
+| `get_project_history` | Period, `app`, `project`, `tag`, `cursor` | Project summaries and chronological minimized facts with certainty and opaque references |
+| `get_activity_evidence` | Period, `reference` (required), `app`, `project`, `tag` | Revalidate one fact from the corresponding history before returning it |
+| `get_focus_patterns` | Period, `cursor` | Estimated blocks, eligible time against tag goals and an hourly map |
+| `get_context_switches` | Period, `cursor` | App and objective switches counted separately, interruptions, returns and their hourly distribution |
+| `get_agent_productivity` | Period, `cursor` | Per source and project, measured execution and waiting, interventions, approvals, attempts, results and explicit acceptance |
+| `get_rework_analysis` | Period, `cursor` | Repeat attempts and evidenced reopens, with their times and sources |
+| `get_behavior_trends` | Period, `cursor` | Current and preceding measurements, focus and coverage, with an unequal-coverage flag |
 
 ### Tools for turn-bound connections
 
@@ -691,6 +700,117 @@ remote code. OAuth callback errors retain only allowlisted provider codes:
 denied consent, client approval and provider failure remain distinct, while
 unknown codes and free-form descriptions are sanitized.
 
+### Activity reports and continuations
+
+The nine report tools above are read-only. They use the same activity tool
+permissions, current exclusions, retention and bound-turn checks as the timeline.
+Turning off capture removes them from discovery and refuses calls. Reading
+does not turn capture on, run ingestion, save project memory, write preferences,
+open a connector or call an inference provider. The relay never opens a database.
+
+A period accepts RFC 3339 `from` and `to` with offsets, inclusive start and
+exclusive end, plus an optional IANA `timeZone` such as `America/Sao_Paulo`.
+Omitted bounds mean midnight in that zone through now. The default zone is
+the installation's local zone. Measurements stop at the first request's clock.
+Use the returned period, zone, revision, `coverage`, `sources` and `limitations`
+when interpreting a result. Time is in milliseconds unless a field names
+another unit. A completed query can have partial capture.
+
+- `coverage.eligibleMs` is the computable denominator. Pauses and known
+  exclusions do not count. Failures and unknown time do. Check `expiredMs`,
+  `excludedMs`, `failureMs`, `unknownMs`, `recordedDays` and `partialDays`.
+  A null ratio carries a reason. Screen states distinguish `measured` (which
+  can have zero foreground time), `partial`, `unavailable`, `failure`,
+  `expired` and `notApplicable`. Health intervals are local observations.
+  A live diagnostic describes the host now, separately from the period.
+- Screen activity belongs to this installation. The authorized profile
+  controls meetings, goals, history references and dictation counts.
+  Dictations are points within their own retention window. They never add
+  screen coverage. Missing time cannot establish absence or productivity.
+- Report filters intersect. Use the exact app name or bundle identifier,
+  objective label and tag. `report` includes sessions and gaps.
+  `sessions` includes the app and attributed labels. `events` returns
+  disjoint attributed foreground intervals, excluding raw input and text.
+  `tags` measures each tag independently. Tags can overlap. Use
+  `totals.foregroundMs` once for the unique total. Per-session `foregroundMs`
+  accounts for clipping, exclusions, conflicting clock intervals and filters.
+  Coverage and gaps always describe the whole period. Expired detail may
+  leave only a minimized aggregate, with no attributable session.
+- Focus needs a user-defined role and at least 25 eligible minutes in a
+  block. App switches within a single objective are possible. Trends compare
+  the preceding interval of equal elapsed duration and expose coverage for
+  both periods. An unequal comparison cannot justify extrapolation.
+- Project facts distinguish observed, confirmed, estimated and unavailable
+  information. For history and evidence, `project` also accepts the opaque
+  project key returned by history. Resolve a fact with its `reference` and
+  the same period and filters to get its source, time bounds and certainty.
+  A forged, deleted, expired, excluded, revoked or foreign reference returns only
+  `{"state":"unavailable"}`. Expired local facts may survive in minimized
+  history under a longer project retention policy.
+- Agent execution, waiting and outcomes require authorized links to the
+  same item and run. In an activity report, `totals.agentMs` measures the
+  union of verified execution intervals. With an app, project or tag filter
+  it includes only the intersection with the selected foreground intervals.
+  A missing duration is `null`. Execution can overlap foreground time and
+  adds no human interaction or estimated focus.
+  An approval is a recorded intervention. A new run of
+  the same item is a repetition. A reopen needs an explicit event after
+  completion. Only explicit acceptance counts as a validated delivery.
+  No comparable live external feed is enabled by these tools. Unavailable
+  measurements, including time saved, cannot be inferred from window titles,
+  coding-agent block lengths or completed runs.
+
+#### Reading every page
+
+The first call accepts the original arguments. While `hasMore` is true, send
+the same tool and arguments with `cursor` set to the returned `nextCursor`,
+using the same authenticated relay connection and a fresh JSON-RPC request
+ID. Stop at `complete: true`, `hasMore: false`, `nextCursor: null`. The
+compatibility flag `truncated` indicates remaining data. Use first-page
+statistics and totals once. Counts such as `totalSessions` describe the
+whole interval, even on a continuation. Concatenate each collection separately.
+
+Opaque handles expire after 15 minutes and may be evicted from a bounded
+process-local table. No result text is cached. The server checks the host
+connection or turn, authorization generation, partition, policy, query,
+revision, high-water marks and ordered collection positions again. Later
+insertions beyond the high-water mark are excluded. On an invalid cursor,
+permission failure or incompatible change, discard the partial traversal.
+Restart without a cursor only when authorized.
+
+The ceiling is 300 records per collection and 4 MiB including JSON-RPC
+framing and escaped MCP text. Existing smaller limits still apply. Timeline
+sessions and gaps use start time then ID. Ranked search, app usage and coding
+blocks retain their ranking. Session windows and workstreams use 20 per
+page, hour reports 24. Nested hours and activities keep their 24 and 20
+previews. Summaries preserve the first 20,000 narrative characters, 4,000
+summary characters and 500 for short labels, notes and descriptions.
+Large nested arrays, including standup items, may end their previews
+earlier to leave room for the rest of the response. Session text keeps
+its 1,500-character preview. Continue until done even
+when a page contains only `continuations`. Each `path` is a JSON Pointer
+into the assembled document using absolute array indices. Append `text`
+at its Unicode scalar `offset`, or insert `value` at the given array
+`index`. Nested `truncated` flags describe the original previews.
+
+#### Example requests
+
+Send each object as the `params` of a `tools/call` JSON-RPC request.
+These examples use a synthetic period. Replace the reference with one
+returned by the history call.
+
+```jsonl
+{"name":"get_capture_health","arguments":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","timeZone":"UTC"}}
+{"name":"get_activity_report","arguments":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","timeZone":"UTC","view":"events","app":"Code","project":"Build","tag":"Build"}}
+{"name":"get_project_history","arguments":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","timeZone":"UTC"}}
+{"name":"get_activity_evidence","arguments":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","timeZone":"UTC","reference":"<facts[0].reference>"}}
+{"name":"get_focus_patterns","arguments":{"timeZone":"America/Sao_Paulo"}}
+{"name":"get_context_switches","arguments":{"timeZone":"America/Sao_Paulo"}}
+{"name":"get_agent_productivity","arguments":{}}
+{"name":"get_rework_analysis","arguments":{}}
+{"name":"get_behavior_trends","arguments":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","timeZone":"UTC"}}
+```
+
 ### Content blocks
 
 A tool result is normally one `text` block with the result as JSON.
@@ -708,9 +828,7 @@ tempo exato: três atividades de 40 s somam 120 s, mesmo que cada `minutes`
 arredondado seja 1. Dados antigos sem segundos usam `minutes * 60` (ou
 `locatedMinutes * 60` para o tempo localizado); zero explícito não usa fallback.
 
-Sessions and gaps leave out the app's `bundleId` and the gap's `id`: the
-"Today" view uses them only for app icons and list keys, and no tool takes a
-gap id.
+Sessions omit the app bundle ID. Gap IDs identify individual timeline records.
 
 Resources: `clovy://context` (JSON: `now`, `date`, `time`, `weekday`,
 `timeZone` (IANA name from `TZ` or `/etc/localtime`), `utcOffset`,
@@ -719,6 +837,50 @@ which question, dates, limits, privacy). `yesterday` is the previous local
 date and `startOfToday` the first local moment of today with the offset in
 force then (midnight, or the first minute after a daylight-saving jump that
 skips it), not "now minus 24 hours" or now's offset.
+
+## Read activity from the command line
+
+With no subcommand, `clovy-mcp --dir "$fixture"` retains the stdio relay.
+The optional `activity` subcommand calls `get_activity_report` on one
+authenticated local connection. Use the same private MCP directory as the
+relay. The app must be reachable and allow the read. The client opens no
+activity database, changes no preferences and asks for no raw content.
+
+The following invocations use the temporary directory of the
+`mcp_server_stdio` test listener as `fixture`. The test supplies 321
+one-second sessions, an excluded app and a label with a leading equals sign.
+
+```sh
+activity_example() {
+  clovy-mcp activity "$1" --from 2026-10-01T08:00:00Z --to 2026-10-01T09:00:00Z \
+    --app Code --project '=Soma, “ação”' --tag '=Soma, “ação”' \
+    --time-zone UTC --format "$2" --dir "$fixture"
+}
+activity_example report json
+activity_example events json
+activity_example sessions json
+activity_example tags json
+activity_example sessions csv
+activity_example tags csv
+activity_example tags text
+```
+
+Bounds use RFC 3339. The optional IANA zone defaults to the installation
+zone. App, project and tag filters intersect. The default format is text.
+JSON assembles the entire result. CSV has one report metadata row followed
+by collection rows. It quotes values, doubles embedded quotes and prefixes
+spreadsheet formula candidates with an apostrophe. The fixture yields
+321,000 foreground milliseconds in every view. The tags CSV contains one
+`"'=Soma, “ação”"` cell. `sources.trace.importedOnlyMs` counts eligible
+external coverage separately from local coverage and foreground time.
+
+The client repeats the original filters and zone on every continuation,
+keeps the first totals once and checks the record counts before writing
+stdout. A complete query can still have capture gaps or unavailable
+sources. Check coverage, sources and limitations. An invalid continuation,
+interruption, transport failure or revoked permission produces an incomplete
+report diagnostic on stderr and a nonzero exit status. Discard output from a
+failed command and restart the whole query.
 
 ## Configuration for clients
 

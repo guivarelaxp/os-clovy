@@ -10,22 +10,28 @@
 //! and `app_icon` (local app icons by bundle id for "Top apps").
 
 pub mod app_icon;
+pub mod attribution;
 #[cfg(all(test, unix))]
 #[path = "default_services_tests.rs"]
 mod default_services_tests;
 pub mod engine;
+pub mod exchange;
 pub mod filter;
+pub mod health;
 pub mod input;
 pub mod key;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod parallel;
 pub mod platform;
 #[cfg(test)]
 #[path = "red_tests.rs"]
 mod red_tests;
 pub mod redact;
+pub mod rules;
 pub mod schedule;
 pub mod settings;
+pub mod sources;
 pub mod store;
 pub mod timeline;
 #[cfg(target_os = "windows")]
@@ -91,6 +97,9 @@ pub struct ActivityStatusDto {
     pub supported: bool,
     pub settings: ActivitySettings,
     pub state: CaptureState,
+    #[serde(flatten)]
+    pub health: health::Snapshot,
+    pub pause_until: Option<String>,
     pub permissions: PermissionSnapshot,
     pub manual_pause: bool,
     pub last_frame_at: Option<String>,
@@ -111,6 +120,7 @@ pub struct ActivityDebugExportDto {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveActivitySettingsRequest {
+    pub token: Option<String>,
     pub settings: ActivitySettings,
 }
 
@@ -118,6 +128,7 @@ pub struct SaveActivitySettingsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SetActivityPausedRequest {
     pub paused: bool,
+    pub minutes: Option<u16>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +143,8 @@ fn status_of(runtime: Option<&ActivityRuntime>) -> ActivityStatusDto {
             supported: true,
             settings: runtime.shared.settings(),
             state: runtime.shared.state(),
+            health: runtime.shared.health(),
+            pause_until: runtime.shared.pause_until(),
             permissions: runtime.shared.permissions(),
             manual_pause: runtime.shared.manual_pause(),
             last_frame_at: runtime.shared.last_frame_at(),
@@ -141,6 +154,8 @@ fn status_of(runtime: Option<&ActivityRuntime>) -> ActivityStatusDto {
             supported: false,
             settings: ActivitySettings::default(),
             state: CaptureState::Off,
+            health: Default::default(),
+            pause_until: None,
             permissions: PermissionSnapshot::UNSUPPORTED,
             manual_pause: false,
             last_frame_at: None,
@@ -161,10 +176,12 @@ fn runtime<'a>(state: &'a State<'_, ActivityState>) -> Result<&'a ActivityRuntim
 /// Pushes the current status to the frontend and the menu bar, and tells day
 /// intelligence about capture failures (it notifies the user).
 pub fn publish(app: &AppHandle) {
-    let state = app.state::<ActivityState>();
+    let Some(state) = app.try_state::<ActivityState>() else {
+        return;
+    };
     let status = status_of(state.0.as_ref());
-    crate::menu_bar::set_activity_state(app, &status.state, status.manual_pause);
-    crate::day_intelligence::on_capture_state(app, &status.state);
+    crate::menu_bar::set_activity_state(app, &status);
+    crate::day_intelligence::on_capture_state(app, &status);
     let _ = app.emit(ACTIVITY_STATE_EVENT, status);
 }
 
@@ -318,16 +335,33 @@ pub(crate) fn tool_update_settings_checked(
 ) -> Result<ActivityStatusDto, AppError> {
     let state = app.state::<ActivityState>();
     let runtime = runtime(&state)?;
-    let settings =
-        runtime
-            .shared
-            .update_settings_checked(&runtime.settings_path, check, |current| {
-                patch.apply(current)
-            })?;
+    let baseline = runtime.shared.settings();
+    let mut next = baseline.clone();
+    patch.apply(&mut next);
+    let now = chrono::Utc::now();
+    let next = baseline.transition(next, now);
+    if baseline.reduced(&next, now) {
+        return Err(review_required());
+    }
+    let settings = runtime.shared.update_settings_checked(
+        &runtime.settings_path,
+        || {
+            check()?;
+            if runtime.shared.settings() != baseline {
+                return Err(review_required());
+            }
+            Ok(())
+        },
+        |current| *current = next,
+    )?;
     if !settings.enabled {
         runtime.shared.set_manual_pause(false);
     }
     crate::coding_agents::wake(app);
+    let _ = app.emit(
+        timeline::TIMELINE_EVENT,
+        serde_json::json!({"changed":true,"privacy":true}),
+    );
     publish(app);
     Ok(status_of(Some(runtime)))
 }
@@ -339,24 +373,122 @@ pub(crate) fn tool_set_paused(
     activity_set_paused(
         app.clone(),
         app.state::<ActivityState>(),
-        SetActivityPausedRequest { paused },
+        SetActivityPausedRequest {
+            paused,
+            minutes: None,
+        },
     )
 }
 
 #[tauri::command]
-pub fn activity_status(state: State<'_, ActivityState>) -> ActivityStatusDto {
-    status_of(state.0.as_ref())
+pub async fn activity_status(
+    state: State<'_, ActivityState>,
+) -> Result<ActivityStatusDto, AppError> {
+    if let Some(runtime) = state.runtime() {
+        runtime
+            .shared
+            .restore_saved(&runtime.db_path, runtime.keys.as_ref(), chrono::Utc::now())
+            .await;
+    }
+    Ok(status_of(state.0.as_ref()))
+}
+
+fn review_required() -> AppError {
+    AppError::new(
+        "activity_retention_changed",
+        "Review the current retention settings before shortening them.",
+    )
+}
+
+#[derive(Serialize)]
+pub struct RetentionPreview {
+    affected: i64,
+    token: String,
+    reduced: bool,
+}
+
+async fn impact(
+    runtime: &ActivityRuntime,
+    current: &ActivitySettings,
+    next: &ActivitySettings,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<RetentionPreview, AppError> {
+    let reduced = current.reduced(next, now);
+    let affected = if reduced && (runtime.db_path.exists() || runtime.shared.store().is_some()) {
+        let timeline::StoreAccess::Open(store) = timeline::store_access(runtime).await else {
+            return Err(review_required());
+        };
+        store
+            .retention_impact(current, next, now)
+            .await
+            .map_err(|_| review_required())?
+    } else {
+        0
+    };
+    let periods = settings::Layer::ALL.map(|l| next.period(l));
+    let token = attribution::opaque(
+        "review-retention",
+        &serde_json::json!([current, periods, affected]).to_string(),
+    );
+    Ok(RetentionPreview {
+        affected,
+        token,
+        reduced,
+    })
 }
 
 #[tauri::command]
-pub fn activity_save_settings(
+pub async fn activity_retention_preview(
+    state: State<'_, ActivityState>,
+    request: SaveActivitySettingsRequest,
+) -> Result<RetentionPreview, AppError> {
+    let runtime = runtime(&state)?;
+    let baseline = runtime.shared.settings();
+    let now = chrono::Utc::now();
+    let next = user_settings(&baseline, request.settings, now);
+    impact(runtime, &baseline, &next, now).await
+}
+
+#[tauri::command]
+pub async fn activity_save_settings(
     app: AppHandle,
     state: State<'_, ActivityState>,
     request: SaveActivitySettingsRequest,
 ) -> Result<ActivityStatusDto, AppError> {
     let runtime = runtime(&state)?;
-    let settings = save_user_settings(&runtime.shared, &runtime.settings_path, request.settings)
-        .map_err(|error| AppError::new("activity_settings_save_failed", error.to_string()))?;
+    let baseline = runtime.shared.settings();
+    let now = chrono::Utc::now();
+    let next = user_settings(&baseline, request.settings, now);
+    let preview = impact(runtime, &baseline, &next, now).await?;
+    if (preview.reduced || request.token.is_some())
+        && request.token.as_ref() != Some(&preview.token)
+    {
+        return Err(review_required());
+    }
+    let settings = runtime.shared.update_settings_checked(
+        &runtime.settings_path,
+        || {
+            if runtime.shared.settings() != baseline {
+                return Err(review_required());
+            }
+            Ok(())
+        },
+        |current| *current = next,
+    )?;
+    let _ = app.emit(
+        timeline::TIMELINE_EVENT,
+        serde_json::json!({"changed":true,"privacy":true}),
+    );
+    if preview.reduced || settings.evidence_policy() != baseline.evidence_policy() {
+        if let Some(store) = runtime.shared.store() {
+            let shared = runtime.shared.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = store.sweep(chrono::Utc::now(), &shared.settings()).await {
+                    tracing::warn!(%error,"activity cleanup deferred");
+                }
+            });
+        }
+    }
     if !settings.enabled {
         runtime.shared.set_manual_pause(false);
     }
@@ -369,18 +501,29 @@ pub fn activity_save_settings(
 /// Settings, Agent; a stale copy from the Activity tab must not flip it, and
 /// the request does not carry `defaults_version`. The update reads the latest
 /// values under the same lock [`store_mcp_server_switch`] takes.
+fn user_settings(
+    current: &ActivitySettings,
+    requested: ActivitySettings,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ActivitySettings {
+    current.transition(
+        ActivitySettings {
+            mcp_server: current.mcp_server,
+            defaults_version: current.defaults_version,
+            ..requested.normalized()
+        },
+        now,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn save_user_settings(
     shared: &ActivityShared,
     path: &std::path::Path,
     requested: ActivitySettings,
 ) -> std::io::Result<ActivitySettings> {
-    let requested = requested.normalized();
     shared.update_settings(path, |current| {
-        *current = ActivitySettings {
-            mcp_server: current.mcp_server,
-            defaults_version: current.defaults_version,
-            ..requested
-        };
+        *current = user_settings(current, requested, chrono::Utc::now())
     })
 }
 
@@ -418,6 +561,23 @@ pub(crate) fn set_mcp_server_enabled(app: &AppHandle, enabled: bool) -> Result<(
     Ok(())
 }
 
+pub fn pause_temporarily(app: &AppHandle) {
+    if let Some(runtime) = app.state::<ActivityState>().0.as_ref() {
+        runtime.shared.pause_for_quarter_hour(chrono::Utc::now());
+    }
+    publish(app);
+}
+
+/// A manual retry never replaces a file or a key.
+#[tauri::command]
+pub fn activity_retry_capture(
+    state: State<'_, ActivityState>,
+) -> Result<ActivityStatusDto, AppError> {
+    let runtime = runtime(&state)?;
+    runtime.shared.retry_capture();
+    Ok(status_of(Some(runtime)))
+}
+
 #[tauri::command]
 pub fn activity_set_paused(
     app: AppHandle,
@@ -425,6 +585,10 @@ pub fn activity_set_paused(
     request: SetActivityPausedRequest,
 ) -> Result<ActivityStatusDto, AppError> {
     let runtime = runtime(&state)?;
+    if request.paused && request.minutes == Some(15) {
+        pause_temporarily(&app);
+        return Ok(status_of(Some(runtime)));
+    }
     runtime.shared.set_manual_pause(request.paused);
     publish(&app);
     Ok(status_of(Some(runtime)))
@@ -486,20 +650,14 @@ pub async fn activity_debug_export(
             "The activity database is not open. Turn capture on first.",
         )
     })?;
-    let mut extra = timeline::db::debug_sections(&store, DEBUG_EXPORT_LIMIT)
-        .await
-        .map_err(|error| AppError::new("activity_debug_export_failed", error.to_string()))?;
-    extra.extend(
-        crate::day_intelligence::db::debug_sections(&store)
-            .await
-            .map_err(|error| AppError::new("activity_debug_export_failed", error.to_string()))?,
-    );
+    let settings = runtime.shared.settings();
     let export = store
         .debug_export(
             &runtime.data_dir.join("activity-debug-exports"),
             chrono::Utc::now(),
             DEBUG_EXPORT_LIMIT,
-            extra,
+            &settings,
+            || runtime.shared.settings() == settings,
         )
         .await
         .map_err(|error| AppError::new("activity_debug_export_failed", error.to_string()))?;
@@ -561,6 +719,15 @@ fn start(app: &AppHandle) -> Result<ActivityRuntime, tauri::Error> {
             let platform = macos::MacActivityPlatform::new();
             #[cfg(target_os = "windows")]
             let platform = windows::WinActivityPlatform::new();
+            let events = thread_shared.clone();
+            #[cfg(target_os = "macos")]
+            let _observers = macos::foreground::install(Arc::new(move |change| {
+                events.native_change(change, std::time::Duration::ZERO)
+            }));
+            #[cfg(target_os = "windows")]
+            windows::window::install_foreground(Arc::new(move |change, age| {
+                events.native_change(change, age)
+            }));
             let engine = engine::CaptureEngine::new(
                 platform,
                 thread_shared,
@@ -569,11 +736,18 @@ fn start(app: &AppHandle) -> Result<ActivityRuntime, tauri::Error> {
                 Box::new(engine::SystemClock),
                 std::process::id() as i32,
             );
-            engine::run_capture_loop(engine, schedule::TICK, |report| {
-                if report.state_changed || report.permissions_changed {
-                    publish(&handle);
-                }
-            });
+            engine::run_capture_loop(engine, schedule::TICK, |_| publish(&handle));
+        })?;
+
+    let observer = shared.clone();
+    let host = app.clone();
+    std::thread::Builder::new()
+        .name("clovy-activity-health".into())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if observer.observe_progress(std::time::Instant::now(), true) {
+                publish(&host);
+            }
         })?;
 
     Ok(ActivityRuntime {

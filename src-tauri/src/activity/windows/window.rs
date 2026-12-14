@@ -706,6 +706,161 @@ pub(crate) fn secondary_windows() -> Vec<WindowDescriptor> {
     descriptors
 }
 
+/// WinEvents must be pumped on the installing thread. Keep the WTS window
+/// separate from Raw Input: lock notifications must work with input disabled.
+mod foreground {
+    use crate::activity::platform::Change;
+    use std::{cell::OnceCell, sync::Arc, time::Duration};
+    use windows::{
+        core::{w, BOOL, PCWSTR},
+        Win32::{
+            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+            System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount},
+            UI::{
+                Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
+                WindowsAndMessaging::{
+                    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+                    GetWindowThreadProcessId, RegisterClassExW, EVENT_SYSTEM_FOREGROUND,
+                    HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
+                    WM_WTSSESSION_CHANGE, WNDCLASSEXW,
+                },
+            },
+        },
+    };
+
+    type Notify = Arc<dyn Fn(Change, Duration) + Send + Sync>;
+    thread_local! {static NOTIFY:OnceCell<Notify>=const{OnceCell::new()};}
+
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSRegisterSessionNotification(window: HWND, flags: u32) -> BOOL;
+        fn WTSUnRegisterSessionNotification(window: HWND) -> BOOL;
+    }
+
+    unsafe extern "system" fn change(
+        _: HWINEVENTHOOK,
+        _: u32,
+        hwnd: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        time: u32,
+    ) {
+        let mut pid = 0;
+        let elapsed = unsafe { GetTickCount() }.wrapping_sub(time);
+        let event = if hwnd.0.is_null()
+            || unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0
+            || pid == 0
+        {
+            Change::Unknown
+        } else {
+            Change::Focus(pid as i32, Some(hwnd.0 as usize as u32))
+        };
+        NOTIFY.with(|slot| {
+            if let Some(send) = slot.get() {
+                send(event, Duration::from_millis(elapsed.into()))
+            }
+        });
+    }
+
+    unsafe extern "system" fn procedure(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_WTSSESSION_CHANGE {
+            // WTS_SESSION_LOCK/UNLOCK and console/remote disconnect/connect.
+            let event = match wparam.0 {
+                7 => Some(Change::Lock(true)),
+                8 => Some(Change::Lock(false)),
+                2 | 4 => Some(Change::Session(true)),
+                1 | 3 => Some(Change::Session(false)),
+                _ => None,
+            };
+            if let Some(event) = event {
+                NOTIFY.with(|slot| {
+                    if let Some(send) = slot.get() {
+                        send(event, Duration::ZERO)
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    pub(crate) fn install(send: Notify) {
+        let callback = send.clone();
+        let worker = std::thread::Builder::new()
+            .name("clovy-activity-foreground".into())
+            .spawn(move || {
+                NOTIFY.with(|slot| {
+                    let _ = slot.set(callback.clone());
+                });
+                // SAFETY: class, message-only window and hook are owned by this
+                // thread. No pointer to Rust state crosses the FFI boundary.
+                unsafe {
+                    let instance = GetModuleHandleW(None).unwrap_or_default();
+                    let class = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(procedure),
+                        hInstance: instance.into(),
+                        lpszClassName: w!("ClovyActivityForeground"),
+                        ..Default::default()
+                    };
+                    RegisterClassExW(&class);
+                    let Ok(window) = CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        class.lpszClassName,
+                        PCWSTR::null(),
+                        WINDOW_STYLE(0),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(HWND_MESSAGE),
+                        None,
+                        Some(instance.into()),
+                        None,
+                    ) else {
+                        callback(Change::Unknown, Duration::ZERO);
+                        return;
+                    };
+                    let session = WTSRegisterSessionNotification(window, 0).as_bool();
+                    let hook = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(change),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT,
+                    );
+                    if !session || hook.is_invalid() {
+                        callback(Change::Unknown, Duration::ZERO);
+                    }
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                        DispatchMessageW(&msg);
+                    }
+                    if !hook.is_invalid() {
+                        let _ = UnhookWinEvent(hook);
+                    }
+                    if session {
+                        let _ = WTSUnRegisterSessionNotification(window);
+                    }
+                    let _ = DestroyWindow(window);
+                    callback(Change::Unknown, Duration::ZERO);
+                }
+            });
+        if worker.is_err() {
+            send(Change::Unknown, Duration::ZERO);
+        }
+    }
+}
+pub(crate) use foreground::install as install_foreground;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,4 +1048,36 @@ mod tests {
             "an excluded Clovy window still covers the window behind it"
         );
     }
+}
+
+pub(super) fn window_states(pids: Option<&[i32]>) -> Option<Vec<(WindowDescriptor, bool)>> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    };
+    extern "system" fn collect(hwnd: HWND, param: LPARAM) -> BOOL {
+        unsafe { &mut *(param.0 as *mut Vec<HWND>) }.push(hwnd);
+        BOOL(1)
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    unsafe { EnumWindows(Some(collect), LPARAM(&mut windows as *mut _ as isize)) }.ok()?;
+    Some(
+        windows
+            .into_iter()
+            .filter_map(|hwnd| {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+                if pid == 0
+                    || pids.is_some_and(|ids| !ids.contains(&(pid as i32)))
+                    || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+                {
+                    return None;
+                }
+                let visible = !unsafe { IsIconic(hwnd) }.as_bool();
+                let window = describe_window_handle(hwnd, pid)?;
+                Some((window, visible))
+            })
+            .collect(),
+    )
 }

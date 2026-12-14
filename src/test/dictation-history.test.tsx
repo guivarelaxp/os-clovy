@@ -121,6 +121,34 @@ describe("DictationHistoryView", () => {
     });
   });
 
+  it("retention stage5 clears an open page before reloading and drops late results", async () => {
+    render(<DictationHistoryView />);
+    expect(await screen.findByText("Send the follow up.")).toBeInTheDocument();
+    const change = mocks.listen.mock.calls
+      .slice()
+      .reverse()
+      .find(([event]) => event === "clovy-data-changed")?.[1];
+    expect(change).toBeTypeOf("function");
+    const event = { payload: { kind: "dictations", profile: "default", deleted: true } };
+    let finish!: (data: unknown) => void;
+    mocks.listDictationHistory
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValue({ items: [], retentionDays: 7 });
+    act(() => change(event));
+    expect(screen.queryByText("Send the follow up.")).toBeNull();
+    await act(async () => change(event));
+    await act(async () =>
+      finish({
+        retentionDays: 90,
+        items: [{ id: "stale", text: "Expired row", createdAt: new Date().toISOString() }],
+      }),
+    );
+    expect(screen.queryByText("Expired row")).toBeNull();
+  });
   it("shows the target app icon and falls back when missing", async () => {
     mocks.activityAppIcon.mockImplementation(async (id: string) =>
       id === "app.found" ? "data:image/png;base64,AA==" : null,

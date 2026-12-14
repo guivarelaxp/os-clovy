@@ -193,6 +193,9 @@ async fn call(data: &McpData, name: &str, arguments: Value) -> Result<Value, Str
         json!({ "name": name, "arguments": arguments }),
     )
     .await;
+    if let Some(error) = response.get("error") {
+        return Err(error.to_string());
+    }
     let result = &response["result"];
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
     if result["isError"] == json!(true) {
@@ -389,6 +392,15 @@ async fn activity_tools_are_listed_only_while_capture_is_on() {
             "get_day_summary",
             "get_day_panels",
             "get_day_schedule",
+            "get_capture_health",
+            "get_activity_report",
+            "get_project_history",
+            "get_activity_evidence",
+            "get_focus_patterns",
+            "get_context_switches",
+            "get_agent_productivity",
+            "get_rework_analysis",
+            "get_behavior_trends",
         ]
     );
 }
@@ -1295,6 +1307,16 @@ async fn coding_agent_sessions_list_enabled_sources_newest_first_within_retentio
     assert_eq!(limited["blocks"].as_array().unwrap().len(), 1);
     assert_eq!(limited["totalBlocks"], json!(2));
     assert_eq!(limited["truncated"], json!(true));
+    let end = call(
+        &data,
+        "list_coding_agent_sessions",
+        json!({"limit":1,"cursor":limited["nextCursor"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(end["blocks"][0], listed["blocks"][1]);
+    assert_eq!(end["complete"], true);
+    assert_eq!(end["truncated"], false);
 }
 
 #[tokio::test]
@@ -1321,6 +1343,7 @@ async fn day_summary_returns_stored_summary_workstreams_and_reports_or_empty_sta
             summary: "Worked on Zephyr importer".into(),
             activities: vec![
                 HourActivity {
+                    origin: Default::default(),
                     description: "Coding Zephyr".into(),
                     minutes: 40,
                     seconds: Some(2400),
@@ -1330,6 +1353,7 @@ async fn day_summary_returns_stored_summary_workstreams_and_reports_or_empty_sta
                     }]),
                 },
                 HourActivity {
+                    origin: Default::default(),
                     description: "Reading mail".into(),
                     minutes: 5,
                     seconds: Some(300),
@@ -1337,7 +1361,7 @@ async fn day_summary_returns_stored_summary_workstreams_and_reports_or_empty_sta
                 },
             ],
             distilled: "distilled text".into(),
-            distill_stats: json!({}),
+            distill_stats: json!({"policy":crate::day_intelligence::pipeline::policy(&capture_on(),"default")}),
             locale: "en".into(),
             provider: "test-provider".into(),
             generated_at: at(10, 0),
@@ -1392,7 +1416,16 @@ async fn day_summary_returns_stored_summary_workstreams_and_reports_or_empty_sta
         trigger: SummaryTrigger::Scheduled,
         generated_at: "2026-10-01T18:00:00Z".into(),
     };
-    day_db::save_summary(&store, &summary_dto).await.unwrap();
+    day_db::save_scoped_summary(
+        &store,
+        &summary_dto,
+        Some(&crate::day_intelligence::pipeline::policy(
+            &capture_on(),
+            "default",
+        )),
+    )
+    .await
+    .unwrap();
 
     let open_data = McpData {
         notes: pool.clone(),
@@ -1535,6 +1568,7 @@ async fn day_summary_preserves_exact_seconds_and_legacy_duration_fallbacks() {
     };
     let activities: Vec<HourActivity> = (1..=3)
         .map(|index| HourActivity {
+            origin: Default::default(),
             description: format!("Short task {index}"),
             minutes: 1,
             seconds: Some(40),
@@ -1557,7 +1591,7 @@ async fn day_summary_preserves_exact_seconds_and_legacy_duration_fallbacks() {
                     Vec::new()
                 },
                 distilled: String::new(),
-                distill_stats: json!({}),
+                distill_stats: json!({"policy":crate::day_intelligence::pipeline::policy(&capture_on(),"default")}),
                 locale: "en".into(),
                 provider: "test-provider".into(),
                 generated_at: at(10, 0),
@@ -1755,6 +1789,14 @@ async fn day_panels_draw_the_day_from_filtered_activity_meetings_and_coding_agen
             .unwrap();
     }
     // A workstream comes from folding an hour report.
+    let settings = ActivitySettings {
+        ignored_apps: vec!["1Password".into()],
+        coding_agents: CodingAgentSources {
+            claude_code: true,
+            ..CodingAgentSources::default()
+        },
+        ..capture_on()
+    };
     day_db::insert_hour_report(
         &store,
         &NewHourReport {
@@ -1766,7 +1808,7 @@ async fn day_panels_draw_the_day_from_filtered_activity_meetings_and_coding_agen
             summary: "Worked on Zephyr importer".into(),
             activities: vec![],
             distilled: String::new(),
-            distill_stats: json!({}),
+            distill_stats: json!({"policy":crate::day_intelligence::pipeline::policy(&settings,"default")}),
             locale: "en".into(),
             provider: "test-provider".into(),
             generated_at: at(9, 8),
@@ -1796,14 +1838,6 @@ async fn day_panels_draw_the_day_from_filtered_activity_meetings_and_coding_agen
     .await
     .unwrap();
 
-    let settings = ActivitySettings {
-        ignored_apps: vec!["1Password".into()],
-        coding_agents: CodingAgentSources {
-            claude_code: true,
-            ..CodingAgentSources::default()
-        },
-        ..capture_on()
-    };
     let open = |settings: ActivitySettings| ActivityAccess::Open {
         store: store.clone(),
         settings,
@@ -1927,4 +1961,576 @@ async fn day_schedule_reports_the_summary_time_and_notification_settings() {
     .await
     .unwrap_err();
     assert!(off.contains("activity_capture_off"), "{off}");
+}
+
+#[tokio::test]
+async fn day_summary_cannot_return_a_report_from_a_different_policy() {
+    use crate::day_intelligence::db::{insert_hour_report, NewHourReport};
+    let (_dir, store) = activity_store().await;
+    let day = "2026-10-01";
+    insert_hour_report(
+        &store,
+        &NewHourReport {
+            hour: format!("{day}T09"),
+            day: day.into(),
+            started_at: at(9, 0),
+            ended_at: at(10, 0),
+            active_minutes: 30,
+            summary: "Previous partition".into(),
+            activities: vec![],
+            distilled: String::new(),
+            distill_stats: json!({"policy":"different-partition"}),
+            locale: "en".into(),
+            provider: "fake".into(),
+            generated_at: at(10, 0),
+        },
+    )
+    .await
+    .unwrap();
+    let open = data(
+        notes_pool().await,
+        ActivityAccess::Open {
+            store,
+            settings: capture_on(),
+        },
+    );
+    let reply = call(&open, "get_day_summary", json!({"date":day}))
+        .await
+        .unwrap();
+    assert_eq!(reply["hourReports"], json!([]));
+    assert!(!reply.to_string().contains("Previous partition"));
+}
+
+#[tokio::test]
+async fn retention_stage5_mcp_second_month_before_and_after_cleanup_has_no_recoverable_content() {
+    let (dir, store) = activity_store().await;
+    let settings:ActivitySettings=serde_json::from_value(json!({"enabled":true,"retentionDays":30,"structuredRetention":"months12","dailyRetention":"months24"})).unwrap();
+    let mut ctx = data(
+        notes_pool().await,
+        ActivityAccess::Open {
+            store: store.clone(),
+            settings: settings.clone(),
+        },
+    );
+    let range = json!({"from":at(8,0),"to":at(12,0)});
+    let live = call(&ctx, "get_activity_timeline", range.clone())
+        .await
+        .unwrap();
+    let id = live["sessions"][1]["id"].as_i64().unwrap();
+    query("INSERT INTO day_summaries(day,headline,narrative,insights_json,standup_json,hours_covered,locale,provider,trigger,generated_at)
+          VALUES('2026-10-01','SensitiveHeadline','zephyrine','[]','{}',1,'en','test','manual','2026-10-01T19:00:00Z')").execute(store.pool()).await.unwrap();
+    ctx.now = at(12, 0) + Duration::days(65);
+    for pass in 0..2 {
+        if pass == 1 {
+            store.sweep(ctx.now, &settings).await.unwrap();
+        }
+        let timeline = call(&ctx, "get_activity_timeline", range.clone())
+            .await
+            .unwrap();
+        let stats = call(&ctx, "get_activity_stats", range.clone())
+            .await
+            .unwrap();
+        let usage = call(&ctx, "list_app_usage", range.clone()).await.unwrap();
+        let search = call(&ctx, "search_activity", json!({"query":"zephyrine"}))
+            .await
+            .unwrap();
+        let panels = call(&ctx, "get_day_panels", json!({"date":"2026-10-01"}))
+            .await
+            .unwrap();
+        let summary = call(&ctx, "get_day_summary", json!({"date":"2026-10-01"}))
+            .await
+            .unwrap();
+        assert!(call(&ctx, "get_session_detail", json!({"id":id}))
+            .await
+            .is_err());
+        assert_eq!(timeline["sessions"], json!([]));
+        assert_eq!(timeline["originExpired"], true);
+        assert_eq!(stats["focusedMinutes"], 8.0);
+        assert_eq!(search["results"], json!([]));
+        assert_eq!(panels["panels"]["originExpired"], true);
+        assert_eq!(panels["panels"]["focusedMinutes"], 8.0);
+        assert_eq!(summary["state"], "origin_expired");
+        assert_eq!(summary["foregroundMs"], 480000);
+        assert_eq!(summary["summary"], Value::Null);
+        let export = store
+            .debug_export(dir.path(), ctx.now, 500, &settings, || true)
+            .await
+            .unwrap();
+        let body = std::fs::read_to_string(export.path).unwrap();
+        let combined = json!([timeline, stats, usage, search, panels, summary, body]).to_string();
+        for sensitive in [
+            "zephyrine",
+            "SensitiveHeadline",
+            "docs.rs",
+            "Vault",
+            "1Password",
+            "Firefox",
+            "os-clovy",
+            "fn run_pass",
+            "Rust FTS",
+        ] {
+            assert!(!combined.contains(sensitive), "{sensitive}");
+        }
+    }
+}
+
+pub(crate) const REPORT_TOOLS: [&str; 9] = [
+    "get_capture_health",
+    "get_activity_report",
+    "get_project_history",
+    "get_activity_evidence",
+    "get_focus_patterns",
+    "get_context_switches",
+    "get_agent_productivity",
+    "get_rework_analysis",
+    "get_behavior_trends",
+];
+
+pub(crate) fn month_range() -> Value {
+    json!({"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","timeZone":"UTC"})
+}
+
+// Synthetic host only. Exactly eight observed dates, the final two half days.
+// Session 1 straddles the range, 299/300 tie across a page and 2198 spans midnight.
+pub(crate) async fn month_fixture() -> (tempfile::TempDir, McpData) {
+    use crate::activity::store::timestamp;
+    let root = tempfile::tempdir().unwrap();
+    let store = ActivityStore::open(
+        &root.path().join(ACTIVITY_DB_FILE),
+        &MemoryKeyStore::default(),
+    )
+    .await
+    .unwrap();
+    let now = at(0, 0);
+    let start = now - Duration::days(30);
+    let mut tx = store.pool().begin().await.unwrap();
+    for day in 0..8 {
+        let a = start + Duration::days(day);
+        let b = a + Duration::hours(if day < 6 { 24 } else { 12 });
+        query("INSERT INTO capture_intervals(start_ms,end_ms,source,reason,level,content,reduced,clock_ms) VALUES(?,?,'local','recording','intelligent',1,0,0)")
+        .bind(a.timestamp_millis()).bind(b.timestamp_millis()).execute(&mut *tx).await.unwrap();
+    }
+    for id in 1..=2198i64 {
+        let n = if id == 300 { 297 } else { id - 2 };
+        let (a, seconds) = match id {
+            1 => (start - Duration::seconds(1), 2),
+            2198 => (start + Duration::days(1) - Duration::seconds(1), 2),
+            _ => (
+                start + Duration::days(n / 275) + Duration::seconds(10 + 2 * (n % 275)),
+                1,
+            ),
+        };
+        query("INSERT INTO timeline_sessions(id,app_name,started_at,ended_at,duration_ms,first_frame_id,last_frame_id,frame_count,status,category,confidence) VALUES(?,?,?,?,?,0,0,1,'closed','coding',1)")
+        .bind(id).bind(if id%2==0 {"Code"} else {"Docs"}).bind(timestamp(a)).bind(timestamp(a+Duration::seconds(seconds))).bind(seconds*1000).execute(&mut *tx).await.unwrap();
+    }
+    for id in 1..=351i64 {
+        let a = start + Duration::days(9) + Duration::minutes(7 * id);
+        query("INSERT INTO timeline_gaps(id,started_at,ended_at,duration_ms,kind) VALUES(?,?,?,360000,'idle')")
+        .bind(id).bind(timestamp(a)).bind(timestamp(a+Duration::minutes(6))).execute(&mut *tx).await.unwrap();
+    }
+    query("INSERT INTO activity_intents(label,start_ms,end_ms,resume_ms) VALUES('Build',?,?,0)")
+        .bind(start.timestamp_millis())
+        .bind(now.timestamp_millis())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let notes = notes_pool().await;
+    query("DELETE FROM dictation_history")
+        .execute(&notes)
+        .await
+        .unwrap();
+    for n in 0..9 {
+        query("INSERT INTO dictation_history(id,text,language,provider,created_at,profile) VALUES(?, 'private-dictation', 'en','fixture',?,?)")
+            .bind(format!("take-{n}")).bind(timestamp(now-Duration::days(n%8)-Duration::hours(1))).bind(if n==8 {"work"} else {"default"}).execute(&notes).await.unwrap();
+    }
+    (
+        root,
+        McpData {
+            now,
+            ..data(
+                notes,
+                ActivityAccess::Open {
+                    store,
+                    settings: ActivitySettings {
+                        retention_days: 60,
+                        ..capture_on()
+                    },
+                },
+            )
+        },
+    )
+}
+
+#[tokio::test]
+async fn activity_stage6_month_agrees_with_today_without_extending_screen_coverage() {
+    let (_dir, host) = month_fixture().await;
+    let ActivityAccess::Open { store, settings } = &host.activity else {
+        unreachable!()
+    };
+    let today = crate::activity::timeline::timeline_view(
+        store,
+        settings,
+        host.now - Duration::days(30),
+        host.now,
+        host.now,
+    )
+    .await
+    .unwrap();
+    let report = call(&host, "get_activity_report", month_range())
+        .await
+        .unwrap();
+    assert_eq!(report["totals"]["foregroundMs"], 2_198_000);
+    assert_eq!(report["totals"]["foregroundMs"], today.report.foreground_ms);
+    assert_eq!(
+        report["coverage"]["basicMs"],
+        today.report.coverage.basic_ms
+    );
+    assert_eq!(report["coverage"]["recordedDays"], 8);
+    assert_eq!(report["coverage"]["partialDays"], 2);
+    assert_eq!(report["coverage"]["basicMs"], 604_800_000);
+    assert_eq!(report["coverage"]["eligibleMs"], 2_592_000_000_i64);
+    assert_eq!(report["sources"]["dictations"]["recordedDays"], 7);
+    assert_eq!(report["sources"]["dictations"]["count"], 7);
+    assert_eq!(report["sources"]["screen"]["state"], "partial");
+    assert_eq!(report["timeZone"], "UTC");
+    assert!(!report.to_string().contains("private-dictation"));
+    for view in ["events", "tags", "sessions", "report"] {
+        let mut args = month_range();
+        args["view"] = json!(view);
+        args["app"] = json!("Code");
+        args["project"] = json!("Build");
+        args["tag"] = json!("Build");
+        let value = call(&host, "get_activity_report", args.clone())
+            .await
+            .unwrap();
+        // 1,098 even IDs between 2 and 2197. 300 loses its tie to
+        // 299, and the midnight crossing adds two seconds to Code.
+        assert_eq!(value["totals"]["foregroundMs"], 1_099_000, "{view}");
+        let code = today
+            .stats
+            .top_apps
+            .iter()
+            .find(|a| a.app_name == "Code")
+            .unwrap();
+        assert_eq!(value["totals"]["foregroundMs"], code.duration_ms);
+        assert!(value[if view == "report" { "sessions" } else { view }]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()));
+        args["tag"] = json!("other");
+        assert_eq!(
+            call(&host, "get_activity_report", args).await.unwrap()["totals"]["foregroundMs"],
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn activity_stage6_evidence_is_reauthorized_without_disclosing_why_it_disappeared() {
+    let (_dir, mut host) = month_fixture().await;
+    let history = call(&host, "get_project_history", month_range())
+        .await
+        .unwrap();
+    let mut args = month_range();
+    args["reference"] = history["facts"][0]["reference"].clone();
+    let name = "get_activity_evidence";
+    assert_eq!(
+        call(&host, name, args.clone()).await.unwrap()["evidence"]["certainty"],
+        "confirmed"
+    );
+    let mut by_id = args.clone();
+    by_id["project"] = history["facts"][0]["project"].clone();
+    let authorized = call(&host, name, by_id).await.unwrap();
+    assert_eq!(authorized["evidence"]["source"], "local");
+    let mut forged = args.clone();
+    forged["reference"] = json!("forged-private-id");
+    let unavailable = call(&host, name, forged).await.unwrap();
+    assert_eq!(unavailable, json!({"state":"unavailable"}));
+    host.profile = "work".into();
+    assert_eq!(call(&host, name, args.clone()).await.unwrap(), unavailable);
+    host.profile = "default".into();
+    let mut wrong = args.clone();
+    wrong["project"] = json!("another");
+    assert_eq!(call(&host, name, wrong).await.unwrap(), unavailable);
+    host.now += Duration::days(80);
+    assert_eq!(call(&host, name, args.clone()).await.unwrap(), unavailable);
+    host.now -= Duration::days(80);
+    let ActivityAccess::Open { settings, .. } = &mut host.activity else {
+        unreachable!()
+    };
+    settings.ignored_apps.push("Docs".into());
+    assert_eq!(call(&host, name, args.clone()).await.unwrap(), unavailable);
+    let ActivityAccess::Open { store, settings } = &mut host.activity else {
+        unreachable!()
+    };
+    settings.ignored_apps.clear();
+    query("DELETE FROM timeline_sessions WHERE id=1")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(call(&host, name, args).await.unwrap(), unavailable);
+}
+
+#[tokio::test]
+async fn activity_stage6_legacy_detail_and_app_usage_continue() {
+    let (_dir, host) = month_fixture().await;
+    let ActivityAccess::Open { store, .. } = &host.activity else {
+        unreachable!()
+    };
+    for i in 0..31 {
+        query("INSERT INTO timeline_session_windows(session_id,window_title,first_seen_at,last_seen_at,frame_count) SELECT id,?,started_at,ended_at,1 FROM timeline_sessions WHERE id=12")
+        .bind(format!("window-{i:02}")).execute(store.pool()).await.unwrap();
+    }
+    for (tool, mut args, key, expected) in [
+        ("get_session_detail", json!({"id":12}), "windows", 31),
+        (
+            "list_app_usage",
+            json!({"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","limit":1}),
+            "apps",
+            2,
+        ),
+    ] {
+        let first = call(&host, tool, args.clone()).await.unwrap();
+        assert_eq!(first["hasMore"], true);
+        args["cursor"] = first["nextCursor"].clone();
+        let second = call(&host, tool, args).await.unwrap();
+        assert_eq!(second["complete"], true);
+        let rows = first[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(second[key].as_array().unwrap())
+            .map(Value::to_string)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(rows.len(), expected);
+    }
+}
+
+#[tokio::test]
+async fn activity_stage6_summary_first_page_preserves_legacy_preview_and_offers_tail() {
+    let (_dir, host) = month_fixture().await;
+    let ActivityAccess::Open { store, settings } = &host.activity else {
+        unreachable!()
+    };
+    let policy = crate::day_intelligence::pipeline::policy(settings, "default");
+    query("INSERT INTO day_summaries VALUES('2026-09-02','Title',?,'[]',?,1,'en','test','manual','2026-09-02T20:00:00Z')")
+        .bind("界".repeat(20001)).bind(json!({"policy":policy,"done":[],"in_progress":[],"blockers":[]}).to_string()).execute(store.pool()).await.unwrap();
+    let first = call(&host, "get_day_summary", json!({"date":"2026-09-02"}))
+        .await
+        .unwrap();
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["hasMore"], true);
+    let last = call(
+        &host,
+        "get_day_summary",
+        json!({"date":"2026-09-02","cursor":first["nextCursor"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(last["continuations"][0]["text"], "界");
+    assert_eq!(last["complete"], true);
+}
+
+#[tokio::test]
+async fn activity_stage6_health_separates_empty_measurement_expiration_failure_and_unknown() {
+    let (_dir, host) = month_fixture().await;
+    let ActivityAccess::Open { store, .. } = &host.activity else {
+        unreachable!()
+    };
+    let health = "get_capture_health";
+    for (date, state) in [
+        ("2026-09-01", "measured"),
+        ("2026-09-08", "partial"),
+        ("2026-09-20", "unavailable"),
+        ("2025-11-10", "expired"),
+    ] {
+        let args = json!({"from":format!("{date}T00:00:00Z"),"to":format!("{date}T23:59:59Z"),"timeZone":"UTC"});
+        assert_eq!(call(&host, health, args).await.unwrap()["state"], state);
+    }
+    let a = host.now - Duration::hours(1);
+    query("INSERT INTO capture_intervals(start_ms,end_ms,source,reason,content,reduced,clock_ms) VALUES(?,?,'local','storage',0,0,0)")
+        .bind(a.timestamp_millis()).bind(host.now.timestamp_millis()).execute(store.pool()).await.unwrap();
+    let args = json!({"from":a.to_rfc3339(),"to":host.now.to_rfc3339(),"timeZone":"UTC"});
+    let failed = call(&host, health, args).await.unwrap();
+    assert_eq!(failed["state"], "failure");
+    assert_eq!(failed["coverage"]["failureMs"], 3_600_000);
+    let empty = call(
+        &host,
+        "get_activity_report",
+        json!({"from":"2026-09-01T20:00:00Z","to":"2026-09-01T21:00:00Z","timeZone":"UTC"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty["totals"]["foregroundMs"], 0);
+    assert_eq!(empty["sources"]["screen"]["state"], "measured");
+    let zoned = call(
+        &host,
+        health,
+        json!({"from":"2026-09-10T00:00:00Z","to":"2026-09-11T00:00:00Z","timeZone":"Asia/Tokyo"}),
+    )
+    .await
+    .unwrap();
+    assert!(zoned["gaps"][0]["startedAt"]
+        .as_str()
+        .unwrap()
+        .ends_with("+09:00"));
+}
+
+#[tokio::test]
+async fn activity_stage6_changed_dictation_policy_invalidates_report_and_raw_expiry_refuses_cursor()
+{
+    let (_dir, mut host) = month_fixture().await;
+    let mut args = month_range();
+    let first = call(&host, "get_activity_report", args.clone())
+        .await
+        .unwrap();
+    args["cursor"] = first["nextCursor"].clone();
+    query(
+        "INSERT INTO dictation_retention(profile,days,floor_ms,revision) VALUES('default',30,0,1)",
+    )
+    .execute(&host.notes)
+    .await
+    .unwrap();
+    assert!(call(&host, "get_activity_report", args)
+        .await
+        .unwrap_err()
+        .contains("activity_cursor_invalid"));
+    let mut original = month_range();
+    let first = call(&host, "get_activity_report", original.clone())
+        .await
+        .unwrap();
+    original["cursor"] = first["nextCursor"].clone();
+    host.now += Duration::days(60);
+    assert!(call(&host, "get_activity_report", original)
+        .await
+        .unwrap_err()
+        .contains("activity_cursor_invalid"));
+}
+
+#[tokio::test]
+async fn activity_stage6_summary_large_standup_over_single_envelope_makes_progress() {
+    let (_dir, host) = month_fixture().await;
+    let ActivityAccess::Open { store, settings } = &host.activity else {
+        unreachable!()
+    };
+    let policy = crate::day_intelligence::pipeline::policy(settings, "default");
+    let done: Vec<String> = (0..100)
+        .map(|i| format!("{i}{}", "語".repeat(15_000)))
+        .collect();
+    query("INSERT INTO day_summaries VALUES('2026-09-02','Title','Body','[]',?,1,'en','test','manual','2026-09-02T20:00:00Z')")
+        .bind(json!({"policy":policy,"done":done,"in_progress":[],"blockers":[]}).to_string()).execute(store.pool()).await.unwrap();
+    let mut args = json!({"date":"2026-09-02"});
+    let mut read = vec![];
+    for i in 0..8 {
+        let page = call(&host, "get_day_summary", args.clone()).await.unwrap();
+        if i == 0 {
+            read.extend(
+                page["summary"]["standup"]["done"]
+                    .as_array()
+                    .unwrap()
+                    .clone(),
+            );
+            assert_eq!(page["hasMore"], true);
+        }
+        for row in page["continuations"].as_array().unwrap() {
+            assert_eq!(row["path"], "/summary/standup/done");
+            assert_eq!(row["index"], read.len());
+            read.push(row["value"].clone());
+        }
+        if page["complete"] == true {
+            break;
+        }
+        args["cursor"] = page["nextCursor"].clone();
+    }
+    assert_eq!(read.len(), done.len());
+    assert!(read.iter().zip(&done).all(|(a, b)| a == b));
+}
+pub(crate) fn link_test_source(host: &mut McpData) {
+    use crate::activity::sources::{Kind, Scope, Source};
+    let ActivityAccess::Open { store, settings } = &host.activity else {
+        unreachable!()
+    };
+    let mut scope = Scope::new("default");
+    scope.enable(Source::Zeron);
+    let at = (host.now - chrono::Duration::days(30)).timestamp_millis() + 10_000;
+    let bindings = [
+        (0, Kind::Run, "one"),
+        (100, Kind::Wait, "one"),
+        (200, Kind::Approval, "one"),
+        (300, Kind::Run, "one"),
+        (400, Kind::Failed, "one"),
+        (500, Kind::Run, "two"),
+        (600, Kind::Result, "two"),
+        (700, Kind::Reopened, "two"),
+    ]
+    .into_iter()
+    .map(|(ms, kind, run)| {
+        (
+            2,
+            scope
+                .zeron("private-project", "private-task", Some(run), kind, at + ms)
+                .unwrap(),
+        )
+    })
+    .collect();
+    host.activity = ActivityAccess::Linked {
+        store: store.clone(),
+        settings: settings.clone(),
+        scope,
+        bindings,
+    };
+}
+
+#[tokio::test]
+async fn activity_stage6_continues_ranked_matches_and_multibyte_excerpts() {
+    let (_dir, host) = month_fixture().await;
+    let ActivityAccess::Open { store, .. } = &host.activity else {
+        unreachable!()
+    };
+    let body = "語🎧ê".repeat(1475);
+    query("INSERT INTO timeline_search (window_title,browser_url,body,session_id,seen_at)
+           SELECT 'synthetic','',?,id,started_at FROM timeline_sessions WHERE id BETWEEN 2 AND 54 ORDER BY id")
+        .bind(&body).execute(store.pool()).await.unwrap();
+    query("UPDATE timeline_sessions SET search_rowid_first=1,search_rowid_last=1 WHERE id=2")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let mut args = json!({"query":"synthetic","limit":50});
+    let first = call(&host, "search_activity", args.clone()).await.unwrap();
+    assert_eq!(first["totalResults"], 53);
+    assert_eq!(first["results"].as_array().unwrap().len(), 50);
+    args["cursor"] = first["nextCursor"].clone();
+    let end = call(&host, "search_activity", args).await.unwrap();
+    assert_eq!(end["complete"], true);
+    let matches: Vec<_> = [first, end]
+        .iter()
+        .flat_map(|p| p["results"].as_array().unwrap())
+        .map(|r| r["sessionId"].as_i64().unwrap())
+        .collect();
+    assert_eq!(matches, (2..=54).rev().collect::<Vec<_>>());
+    let mut args = json!({"id":2});
+    let mut text = String::new();
+    for i in 0..4 {
+        let page = call(&host, "get_session_detail", args.clone())
+            .await
+            .unwrap();
+        if i == 0 {
+            text.push_str(page["textExcerpt"].as_str().unwrap());
+            assert_eq!(text.chars().count(), 1500);
+        } else {
+            let part = &page["continuations"][0];
+            assert_eq!(part["path"], "/textExcerpt");
+            assert_eq!(part["offset"], text.chars().count());
+            text.push_str(part["text"].as_str().unwrap());
+        }
+        if page["complete"] == true {
+            break;
+        }
+        args["cursor"] = page["nextCursor"].clone();
+    }
+    assert!(text == body);
+    eprintln!(
+        "ranked matches=53 pages=[50,3] excerptChars={} reassembled=true",
+        text.chars().count()
+    );
 }

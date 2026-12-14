@@ -11,7 +11,7 @@ pub fn free_disk_bytes(path: &Path) -> Option<u64> {
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     let res = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
     if res == 0 {
-        let bytes = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+        let bytes = (stat.f_bavail as u64).saturating_mul(stat.f_frsize);
         Some(bytes)
     } else {
         None

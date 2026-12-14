@@ -867,3 +867,571 @@ async fn independent_request_reconnects_after_partial_write_before_reader_drains
     assert_eq!(applied, vec![json!(100)], "the original must never replay");
     assert_eq!(std::fs::read_to_string(effects).unwrap(), "100\n");
 }
+
+mod activity_stage6 {
+    mod monthly {
+        include!("monthly.rs");
+    }
+    use super::*;
+    use crate::approval_broker::external::ExternalApprovalBroker;
+    use crate::mcp_server::{
+        tests::{month_fixture, month_range, REPORT_TOOLS},
+        tools::{ActivityAccess, McpData, ToolCtx},
+    };
+    use sqlx::query::query;
+    use std::collections::BTreeSet;
+    use std::sync::mpsc;
+
+    // Keep a single authenticated connection between requests, including
+    // continuations. The client only has stdio and a run-owned directory.
+    struct Lines(mpsc::Receiver<Vec<u8>>, std::io::Cursor<Vec<u8>>);
+    impl Read for Lines {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1.position() as usize == self.1.get_ref().len() {
+                let Ok(line) = self.0.recv() else {
+                    return Ok(0);
+                };
+                self.1 = std::io::Cursor::new(line);
+            }
+            self.1.read(buf)
+        }
+    }
+    struct Client(mpsc::Sender<Vec<u8>>, Output, tokio::task::JoinHandle<()>);
+    impl Client {
+        fn open(dir: &std::path::Path) -> Self {
+            let (send, recv) = mpsc::channel();
+            let output = Output::default();
+            let sink = output.clone();
+            let path = dir.to_owned();
+            Self(
+                send,
+                output,
+                tokio::task::spawn_blocking(move || {
+                    stdio::relay(
+                        &path,
+                        std::io::BufReader::new(Lines(recv, Default::default())),
+                        Box::new(sink),
+                    );
+                }),
+            )
+        }
+        async fn rpc(&self, method: &str, params: Value) -> (Value, usize) {
+            let id = uuid::Uuid::new_v4().to_string();
+            let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+            self.0.send(format!("{request}\n").into_bytes()).unwrap();
+            let reply = self.1.response().await;
+            let bytes = std::mem::take(&mut *self.1 .0.lock().unwrap()).len();
+            assert!(bytes <= MAX_LINE_BYTES);
+            assert_eq!(reply["id"], id);
+            (reply, bytes)
+        }
+        async fn call(&self, name: &str, args: &Value) -> (Value, usize) {
+            let (reply, bytes) = self
+                .rpc("tools/call", json!({"name":name,"arguments":args}))
+                .await;
+            assert!(reply["error"].is_null(), "{name} {}", reply["error"]);
+            let result = &reply["result"];
+            assert_eq!(
+                result["isError"], false,
+                "{name} {}",
+                result["structuredContent"]
+            );
+            (
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+                bytes,
+            )
+        }
+        async fn denied(&self, name: &str, args: &Value, code: &str) {
+            let (reply, _) = self
+                .rpc("tools/call", json!({"name":name,"arguments":args}))
+                .await;
+            assert_eq!(reply["result"]["isError"], true, "{name}");
+            assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code);
+            if args.get("cursor").is_some() {
+                assert!(reply.to_string().to_lowercase().contains("restart"));
+            }
+            for secret in [
+                "Build",
+                "Docs",
+                "private-dictation",
+                "Code",
+                "fixture-title",
+            ] {
+                assert!(!reply.to_string().contains(secret));
+            }
+        }
+        async fn close(self) {
+            drop(self.0);
+            self.2.await.unwrap();
+        }
+    }
+
+    struct Host {
+        data: Arc<tokio::sync::RwLock<McpData>>,
+        broker: Arc<ExternalApprovalBroker>,
+        listener: Listener,
+        dir: std::path::PathBuf,
+        _root: tempfile::TempDir,
+    }
+    impl Host {
+        async fn start() -> Self {
+            let (root, fixture) = month_fixture().await;
+            let dir = channel_dir(root.path());
+            let data = Arc::new(tokio::sync::RwLock::new(fixture));
+            let state = data.clone();
+            let broker = Arc::new(ExternalApprovalBroker::new(
+                move || state.try_read().ok().map(|d| d.profile.clone()),
+                || {},
+                Duration::from_secs(30),
+            ));
+            let state = data.clone();
+            let authority = broker.clone();
+            let service: AuthenticatedHandler = Arc::new(move |message, connection| {
+                let state = state.clone();
+                let authority = authority.clone();
+                Box::pin(async move {
+                    let Connection::External(peer) = connection else {
+                        panic!("external relay required")
+                    };
+                    let data = state.read().await;
+                    protocol::handle_external(
+                        &ToolCtx::unbound(&data),
+                        &peer,
+                        &authority,
+                        None,
+                        None,
+                        &message,
+                    )
+                    .await
+                })
+            });
+            let listener = Listener::start(&dir, service).await.unwrap();
+            Self {
+                data,
+                broker,
+                listener,
+                dir,
+                _root: root,
+            }
+        }
+        async fn store(&self) -> crate::activity::store::ActivityStore {
+            let data = self.data.read().await;
+            let ActivityAccess::Open { store, .. } = &data.activity else {
+                unreachable!()
+            };
+            store.clone()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exact_month_counts_ties_late_insert_and_clipped_time() {
+        for name in ["get_activity_timeline", "get_activity_report"] {
+            let host = Host::start().await;
+            let client = Client::open(&host.dir);
+            let mut args = month_range();
+            let legacy = name == "get_activity_timeline";
+            if legacy {
+                args.as_object_mut().unwrap().remove("timeZone");
+            }
+            let mut sessions = BTreeSet::new();
+            let mut gaps = BTreeSet::new();
+            let mut total = 0;
+            let mut pages = 0;
+            let mut bytes = vec![];
+            let mut prior = None;
+            loop {
+                let (page, len) = client.call(name, &args).await;
+                pages += 1;
+                bytes.push(len);
+                let rows = page["sessions"].as_array().unwrap();
+                let breaks = page["gaps"].as_array().unwrap();
+                assert!(rows.len() <= 300 && breaks.len() <= 300);
+                if pages == 1 {
+                    assert_eq!((rows.len(), breaks.len()), (300, 300));
+                    assert_eq!(page["truncated"], true);
+                    if legacy {
+                        assert_eq!(page["stats"]["focusedMinutes"], 36.6);
+                    } else {
+                        assert_eq!(page["stats"]["focusedMs"], 2_198_000);
+                    }
+                    host.data.write().await.now += chrono::Duration::seconds(2);
+                    assert_eq!(page["totalSessions"], 2198);
+                    assert_eq!(page["totalGaps"], 351);
+                    assert_eq!(page["hasMore"], true);
+                    assert_eq!(page["totals"]["foregroundMs"], 2_198_000);
+                    query("INSERT INTO timeline_sessions(app_name,started_at,ended_at,duration_ms,first_frame_id,last_frame_id,frame_count,status,category) SELECT 'Inserted',started_at,ended_at,duration_ms,0,0,1,'closed','coding' FROM timeline_sessions WHERE id=300")
+                    .execute(host.store().await.pool()).await.unwrap();
+                } else {
+                    assert!(page["stats"].is_null() && page["totals"].is_null());
+                }
+                for row in rows {
+                    let id = row["id"].as_i64().unwrap();
+                    let key = (
+                        chrono::DateTime::parse_from_rfc3339(row["startedAt"].as_str().unwrap())
+                            .unwrap(),
+                        id,
+                    );
+                    assert!(prior.map_or(true, |p| p < key));
+                    prior = Some(key);
+                    assert!(sessions.insert(id));
+                    total += row["foregroundMs"].as_i64().unwrap();
+                }
+                for gap in breaks {
+                    assert!(gaps.insert(gap["id"].as_i64().unwrap()));
+                }
+                if page["hasMore"] == false {
+                    assert_eq!(page["complete"], true);
+                    assert!(page["nextCursor"].is_null());
+                    break;
+                }
+                assert_eq!(page["complete"], false);
+                args["cursor"] = page["nextCursor"].clone();
+                assert!(pages < 10);
+            }
+            assert_eq!(sessions, (1..=2198).collect());
+            assert_eq!(gaps, (1..=351).collect());
+            assert_eq!(total, 2_198_000);
+            eprintln!("{name} monthly pages={pages} sessions=1..2198 gaps=1..351 duplicated=0 omitted=0 bytes={bytes:?} clippedMs={total}");
+            client.close().await;
+            host.listener.stop_and_wait().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn relay_discovers_and_calls_all_reports_without_writes() {
+        let host = Host::start().await;
+        let client = Client::open(&host.dir);
+        let store = host.store().await;
+        let (list, _) = client.rpc("tools/list", json!({})).await;
+        // Observe commits from all host connections on an independent,
+        // continuously held handle. The in-memory notes pool has one handle.
+        let mut observer = store.pool().acquire().await.unwrap();
+        let notes = host.data.read().await.notes.clone();
+        let version: i64 = sqlx::query_scalar::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut *observer)
+            .await
+            .unwrap();
+        let changes: i64 = sqlx::query_scalar::query_scalar("SELECT total_changes()")
+            .fetch_one(&notes)
+            .await
+            .unwrap();
+        let before = store.data_revision().await.unwrap();
+        let original = host.data.read().await;
+        let ActivityAccess::Open { settings, .. } = &original.activity else {
+            unreachable!()
+        };
+        let settings_before = json!(settings);
+        drop(original);
+        let mut evidence = Value::Null;
+        for name in REPORT_TOOLS {
+            let tool = list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            let mut args = month_range();
+            if name == "get_activity_evidence" {
+                args["reference"] = evidence.clone();
+            }
+            if name == "get_activity_report" {
+                args["tag"] = json!("Build");
+            }
+            let (page, bytes) = client.call(name, &args).await;
+            for field in [
+                "from",
+                "to",
+                "timeZone",
+                "revision",
+                "coverage",
+                "sources",
+                "limitations",
+                "hasMore",
+                "complete",
+                "nextCursor",
+            ] {
+                assert!(page.get(field).is_some(), "{name} {field}");
+            }
+            assert_eq!(page["coverage"]["recordedDays"], 8);
+            assert!(page["limitations"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()));
+            match name {
+                "get_project_history" => {
+                    evidence = page["facts"][0]["reference"].clone();
+                    assert!(evidence.is_string());
+                }
+                "get_activity_evidence" => assert_eq!(page["evidence"]["reference"], evidence),
+                "get_capture_health" => assert_eq!(page["sources"]["screen"]["state"], "partial"),
+                "get_activity_report" => assert_eq!(page["totals"]["foregroundMs"], 2_198_000),
+                "get_focus_patterns" => assert!(!page["hours"].as_array().unwrap().is_empty()),
+                "get_context_switches" => {
+                    assert!(page["appSwitches"].as_i64().unwrap() > 100);
+                    assert_eq!(page["objectiveSwitches"], 0);
+                }
+                "get_agent_productivity" | "get_rework_analysis" => {
+                    assert_eq!(page["state"], "unavailable")
+                }
+                "get_behavior_trends" => assert_eq!(page["comparison"]["unequal"], true),
+                _ => unreachable!(),
+            }
+            if page["hasMore"] == true {
+                args["cursor"] = page["nextCursor"].clone();
+                assert!(client.call(name, &args).await.0["totals"].is_null());
+            }
+            eprintln!("relay {name} bytes={bytes} hasMore={}", page["hasMore"]);
+        }
+        {
+            let mut data = host.data.write().await;
+            let ActivityAccess::Open { settings, .. } = &data.activity else {
+                unreachable!()
+            };
+            assert_eq!(json!(settings), settings_before);
+            crate::mcp_server::tests::link_test_source(&mut data);
+        }
+        let (productivity, _) = client.call("get_agent_productivity", &month_range()).await;
+        let agent = &productivity["agents"][0];
+        assert_eq!(agent["executionMs"], 300);
+        assert_eq!(agent["waitingMs"], 100);
+        assert_eq!(agent["approvals"], 1);
+        assert_eq!(agent["delivered"], 0);
+        let (rework, _) = client.call("get_rework_analysis", &month_range()).await;
+        assert_eq!(rework["repetitions"], 1);
+        assert_eq!(rework["reopened"], 1);
+        let (history, _) = client.call("get_project_history", &month_range()).await;
+        let fact = history["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["kind"] == "reopened")
+            .unwrap();
+        let mut args = month_range();
+        args["reference"] = fact["reference"].clone();
+        let tool = "get_activity_evidence";
+        assert_eq!(
+            client.call(tool, &args).await.0["evidence"]["kind"],
+            "reopened"
+        );
+        {
+            let mut data = host.data.write().await;
+            let ActivityAccess::Linked { scope, .. } = &mut data.activity else {
+                unreachable!()
+            };
+            scope.disable(crate::activity::sources::Source::Zeron);
+        }
+        assert_eq!(
+            client.call(tool, &args).await.0,
+            json!({"state":"unavailable"})
+        );
+        eprintln!("relay linked executionMs=300 waitingMs=100 approvals=1 delivered=0 repetitions=1 reopened=1 revoked=unavailable");
+        assert_eq!(store.data_revision().await.unwrap(), before);
+        let after: i64 = sqlx::query_scalar::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut *observer)
+            .await
+            .unwrap();
+        let notes_after: i64 = sqlx::query_scalar::query_scalar("SELECT total_changes()")
+            .fetch_one(&notes)
+            .await
+            .unwrap();
+        assert_eq!(version, after);
+        assert_eq!(changes, notes_after);
+        eprintln!(
+            "relay activityDataVersionDelta={} notesTotalChangesDelta={}",
+            after - version,
+            notes_after - changes
+        );
+        let facts: i64 = sqlx::query_scalar::query_scalar("SELECT count(*) FROM project_facts")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(facts, 0);
+        let mut data = host.data.write().await;
+        let ActivityAccess::Linked { settings, .. } = &data.activity else {
+            unreachable!()
+        };
+        assert_eq!(json!(settings), settings_before);
+        data.activity = ActivityAccess::Off;
+        drop(data);
+        let (off, _) = client.rpc("tools/list", json!({})).await;
+        for name in REPORT_TOOLS {
+            assert!(!off["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name));
+            client
+                .denied(name, &month_range(), "activity_capture_off")
+                .await;
+        }
+        client.close().await;
+        host.listener.stop_and_wait().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_on_mismatch_removal_revision_or_revocation() {
+        let host = Host::start().await;
+        let client = Client::open(&host.dir);
+        let name = "get_activity_report";
+        let original = month_range();
+        let mut args = original.clone();
+        let first = client.call(name, &original).await.0;
+        args["cursor"] = first["nextCursor"].clone();
+        const INVALID: &str = "activity_cursor_invalid";
+        for (key, value) in [
+            ("cursor", "made-up"),
+            ("from", "2026-09-02T00:00:00Z"),
+            ("timeZone", "Europe/Berlin"),
+            ("app", "Docs"),
+            ("tag", "Build"),
+            ("view", "tags"),
+        ] {
+            let mut changed = args.clone();
+            changed[key] = json!(value);
+            client.denied(name, &changed, INVALID).await;
+        }
+        let other = Client::open(&host.dir);
+        other.denied(name, &args, INVALID).await;
+        other.close().await;
+        host.data.write().await.profile = "work".into();
+        client.denied(name, &args, INVALID).await;
+        host.data.write().await.profile = "default".into();
+        for reason in [
+            "retention",
+            "exclusion",
+            "rule",
+            "deletion",
+            "revocation",
+            "off",
+        ] {
+            args["cursor"] = client.call(name, &original).await.0["nextCursor"].clone();
+            assert!(args["cursor"].is_string());
+            let mut data = host.data.write().await;
+            let ActivityAccess::Open { settings, store } = &mut data.activity else {
+                unreachable!()
+            };
+            match reason {
+                "retention" => settings.retention_days = 59,
+                "exclusion" => settings.ignored_apps.push("Docs".into()),
+                "rule" => {
+                    query("INSERT INTO activity_revisions(action,from_ms,to_ms,edit) VALUES('rule',0,2000000000000,?)")
+                    .bind(json!({"records":[2],"edit":{"kind":"rule","fromMs":0,"toMs":2000000000000i64,"objective":"Changed","pattern":"Code"}}).to_string()).execute(store.pool()).await.unwrap();
+                }
+                "deletion" => {
+                    query("DELETE FROM timeline_sessions WHERE id=1110")
+                        .execute(store.pool())
+                        .await
+                        .unwrap();
+                }
+                "revocation" => host.broker.invalidate(),
+                _ => data.activity = ActivityAccess::Off,
+            }
+            drop(data);
+            client
+                .denied(
+                    name,
+                    &args,
+                    if reason == "off" {
+                        "activity_capture_off"
+                    } else {
+                        INVALID
+                    },
+                )
+                .await;
+            eprintln!("{reason} between pages: refused, restart required");
+        }
+        client.close().await;
+        host.listener.stop_and_wait().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn byte_limit_and_long_summary_are_lossless() {
+        let host = Host::start().await;
+        let store = host.store().await;
+        let client = Client::open(&host.dir);
+        let title = "測🎧\"\n".repeat(1800);
+        query("INSERT INTO timeline_session_windows(session_id,window_title,first_seen_at,last_seen_at,frame_count) SELECT id,?,started_at,ended_at,1 FROM timeline_sessions WHERE id<=250")
+        .bind(&title).execute(store.pool()).await.unwrap();
+        let mut args = json!({"from":"2026-09-01T00:00:00Z","to":"2026-09-01T00:08:27Z"});
+        let mut ids = BTreeSet::new();
+        let mut sizes = vec![];
+        let mut counts = vec![];
+        loop {
+            let (page, size) = client.call("get_activity_timeline", &args).await;
+            sizes.push(size);
+            let rows = page["sessions"].as_array().unwrap();
+            assert!(!rows.is_empty());
+            counts.push(rows.len());
+            for row in rows {
+                assert!(ids.insert(row["id"].as_i64().unwrap()));
+                assert_eq!(row["windowTitle"].as_str().unwrap().len(), title.len());
+            }
+            if page["hasMore"] == false {
+                break;
+            }
+            args["cursor"] = page["nextCursor"].clone();
+        }
+        assert_eq!(ids, (1..=250).collect());
+        assert!(sizes.len() > 1);
+        eprintln!("byte-limited sessions=1..250 counts={counts:?} bytes={sizes:?}");
+        let narrative = "é🪐中\n".repeat(22000);
+        let data = host.data.read().await;
+        let ActivityAccess::Open { settings, .. } = &data.activity else {
+            unreachable!()
+        };
+        let policy = crate::day_intelligence::pipeline::policy(settings, "default");
+        drop(data);
+        query("INSERT INTO day_summaries VALUES('2026-09-02','Title',?,'[]',?,1,'en','test','manual','2026-09-02T20:00:00Z')")
+            .bind(&narrative).bind(json!({"policy":policy,"done":[],"in_progress":[],"blockers":[]}).to_string()).execute(store.pool()).await.unwrap();
+        for n in 1..=41 {
+            query("INSERT INTO day_workstreams VALUES(?,'2026-09-02','title',?,'2026-09-02T01','2026-09-02T01','now','now')")
+            .bind(n).bind("ç".repeat(4500)).execute(store.pool()).await.unwrap();
+        }
+        let mut args = json!({"date":"2026-09-02"});
+        let mut text = String::new();
+        sizes.clear();
+        counts.clear();
+        ids.clear();
+        let mut overflow = 0;
+        loop {
+            let (page, len) = client.call("get_day_summary", &args).await;
+            sizes.push(len);
+            if sizes.len() == 1 {
+                query("INSERT INTO day_workstream_hours(workstream_id,hour,minutes,note) VALUES(41,'2026-09-02T02',5,'inserted later')")
+                    .execute(store.pool()).await.unwrap();
+                assert_eq!(page["summary"]["truncated"], true);
+                text.push_str(page["summary"]["narrative"].as_str().unwrap());
+                assert_eq!(text.chars().count(), 20000);
+                assert_eq!(page["truncated"], true);
+            }
+            counts.push(page["workstreams"].as_array().unwrap().len());
+            for row in page["workstreams"].as_array().unwrap() {
+                assert!(ids.insert(row["id"].as_i64().unwrap()));
+                assert_eq!(row["summary"].as_str().unwrap().chars().count(), 4000);
+                assert_eq!(row["hours"], json!([]));
+            }
+            for chunk in page["continuations"].as_array().unwrap() {
+                let part = chunk["text"].as_str().unwrap();
+                if chunk["path"] == "/summary/narrative" {
+                    text.push_str(part);
+                } else {
+                    overflow += part.chars().count();
+                }
+            }
+            if page["hasMore"] == false {
+                break;
+            }
+            args["cursor"] = page["nextCursor"].clone();
+            assert!(sizes.len() < 20);
+        }
+        assert_eq!(ids, (1..=41).collect());
+        assert_eq!(overflow, 41 * 500);
+        assert!(text == narrative);
+        eprintln!(
+            "summary workstreams=1..41 narrativeChars={} counts={counts:?} bytes={sizes:?}",
+            text.chars().count()
+        );
+        client.close().await;
+        host.listener.stop_and_wait().await;
+    }
+}

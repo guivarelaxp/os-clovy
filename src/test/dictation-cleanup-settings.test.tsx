@@ -136,6 +136,34 @@ describe("dictation cleanup settings", () => {
     });
   });
 
+  it("retention stage5 shows the current profile and previews before reducing dictations", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    let days = 90;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd !== "dictation_retention") throw Error("No desktop in tests");
+      const request = (args as { request: { days?: number; token?: string } }).request;
+      if (request.token === "reviewed") days = 7;
+      return {
+        retentionDays: days,
+        availableFrom: "2026-10-01T00:00:00Z",
+        affected: request.days === 7 ? 3 : 0,
+        token: "reviewed",
+      };
+    });
+    const user = userEvent.setup();
+    renderSettings();
+    const select = await screen.findByRole("combobox", { name: "Dictation history" });
+    await waitFor(() => expect(select).toHaveValue("90"));
+    await user.selectOptions(select, "7");
+    expect(await screen.findByRole("dialog")).toHaveTextContent("3");
+    await user.keyboard("{Escape}");
+    expect(select).toHaveValue("90");
+    await user.selectOptions(select, "7");
+    await user.click(await screen.findByRole("button", { name: "Shorten retention" }));
+    await waitFor(() => expect(select).toHaveValue("7"));
+    vi.mocked(invoke).mockRejectedValue(new Error("No desktop in tests"));
+  });
+
   it("refreshes an open cleanup selector after the OpenRouter key changes", async () => {
     mocks.dictationSettings.mockResolvedValue({ settings: settings(true) });
     renderSettings();

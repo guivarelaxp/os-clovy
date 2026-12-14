@@ -14,6 +14,7 @@
 pub mod db;
 pub mod distill;
 pub mod embedder;
+pub mod history;
 pub mod hour;
 pub mod notify;
 pub mod pipeline;
@@ -21,6 +22,7 @@ pub mod prompts;
 pub mod schedule;
 pub mod sources;
 pub mod summary;
+pub mod trends;
 pub mod workstreams;
 
 #[cfg(test)]
@@ -197,28 +199,43 @@ fn raise(app: &AppHandle, kind: NoticeKind, day: String, detail: Option<String>)
     state.wake.notify_one();
 }
 
-/// Called with every capture state change: an error or a lost key raises a
-/// failure notification once per distinct failure.
-pub fn on_capture_state(app: &AppHandle, capture: &CaptureState) {
+/// A heartbeat or an excluded window must not retrigger the same incident.
+/// The notification queue still owns quiet hours and the user's opt-out.
+pub fn on_capture_state(app: &AppHandle, status: &crate::activity::ActivityStatusDto) {
     let Some(state) = app.try_state::<DayIntelligenceState>() else {
         return;
     };
-    let failure = match capture {
-        CaptureState::KeyMissing => {
-            Some("The activity database key is missing from the Keychain.".to_string())
+    let mut last = lock(&state.capture_failure);
+    let failure = match &status.state {
+        CaptureState::Off => None,
+        CaptureState::KeyMissing => Some("key"),
+        CaptureState::Error { message } if message == "stalled" => Some("stalled"),
+        CaptureState::Error { message } if message == "key" => Some("key"),
+        CaptureState::Error { .. } => Some("storage"),
+        CaptureState::Paused {
+            reason: crate::activity::store::PauseReason::LowDisk,
+        } => Some("low_disk"),
+        CaptureState::Paused { .. } | CaptureState::Locked => return,
+        CaptureState::NeedsPermissions { .. } => Some("permissions"),
+        CaptureState::Active if status.health.reason == "degraded" => Some("permissions"),
+        CaptureState::Active
+            if status.health.effective_level.is_none()
+                && last.as_deref() == Some("permissions")
+                && !crate::activity::schedule::missing_required(&status.permissions).is_empty() =>
+        {
+            return
         }
-        CaptureState::Error { message } => Some(message.clone()),
         _ => None,
     };
-    let changed = {
-        let mut last = lock(&state.capture_failure);
-        let changed = failure.is_some() && *last != failure;
-        last.clone_from(&failure);
-        changed
-    };
-    if changed {
+    if last.as_deref() == failure {
+        return;
+    }
+    *last = failure.map(String::from);
+    if let Some(reason) = last.clone() {
         let day = day_key(local_day(&SystemZone, Utc::now()));
-        raise(app, NoticeKind::CaptureFailed, day, failure);
+        raise(app, NoticeKind::CaptureFailed, day, Some(reason));
+    } else {
+        lock(&state.notices).clear_capture();
     }
 }
 
@@ -300,7 +317,8 @@ async fn tick_generation(
     let today = local_day(&zone, now);
     let sources = AppSources {
         app: app.clone(),
-        profile: None,
+        bound: false,
+        profile: Some(crate::commands::active_profile(app)),
     };
     let deps = Deps {
         store,
@@ -423,7 +441,10 @@ async fn read_dto(
 ) -> Result<DayIntelligenceDto, AppError> {
     let sources = AppSources {
         app: app.clone(),
-        profile: profile.map(str::to_owned),
+        bound: profile.is_some(),
+        profile: Some(sources::profile_for_notes(profile, || {
+            crate::commands::active_profile(app)
+        })),
     };
     let context = ReadContext {
         store,
@@ -487,7 +508,95 @@ pub async fn day_intelligence_day(
             ))
         }
     };
-    read_dto(&app, &state, &store, &settings, day, None).await
+    let profile = crate::commands::active_profile(&app);
+    let result = read_dto(&app, &state, &store, &settings, day, Some(&profile)).await?;
+    if settings != runtime.shared().settings() || profile != crate::commands::active_profile(&app) {
+        return Err(AppError::new(
+            "day_report_unavailable",
+            "Activity report changed",
+        ));
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivityReportRequest {
+    day: String,
+    #[serde(default)]
+    period: trends::Period,
+    update: Option<db::Update>,
+    calendar: Option<sources::CalendarRequest>,
+}
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum ActivityReportResponse {
+    Insights(Box<pipeline::Insights>),
+    Calendar(sources::Agenda),
+}
+
+/// Calendar access is opt-in for each view. Reports, goals and reviews never
+/// need a connector, the embedder or an activity provider.
+#[tauri::command]
+pub async fn day_activity_report(
+    app: AppHandle,
+    activity: State<'_, ActivityState>,
+    request: ActivityReportRequest,
+) -> Result<ActivityReportResponse, AppError> {
+    let unavailable = || AppError::new("day_report_unavailable", "Activity report unavailable");
+    let day = parse_request_day(&request.day)?;
+    let runtime = activity.runtime().ok_or_else(unavailable)?;
+    let profile = crate::commands::active_profile(&app);
+    let settings = runtime.shared().settings();
+    let valid = || {
+        profile == crate::commands::active_profile(&app) && settings == runtime.shared().settings()
+    };
+    let now = Utc::now();
+    let (from, to) = schedule::day_bounds(&SystemZone, day).ok_or_else(unavailable)?;
+    let [previous, _, _] =
+        trends::ranges(request.period, day, &SystemZone).ok_or_else(unavailable)?;
+    let timeline::StoreAccess::Open(store) = timeline::store_access(runtime).await else {
+        return Err(unavailable());
+    };
+    let meetings = match crate::commands::repositories(&app).await {
+        Ok(repos) => {
+            timeline::recorded_meetings(
+                &repos.pool,
+                &profile,
+                previous.max(timeline::retention_floor(&settings, now)),
+                now,
+            )
+            .await
+        }
+        Err(_) => vec![],
+    };
+    let context = pipeline::ReportContext {
+        store: &store,
+        settings: &settings,
+        profile: &profile,
+        now,
+        zone: &SystemZone,
+        meetings: &meetings,
+    };
+    if !valid() {
+        return Err(unavailable());
+    }
+    if let Some(calendar) = request.calendar {
+        if request.update.is_some() {
+            return Err(unavailable());
+        }
+        let view = context.read(from, to).await.map_err(|_| unavailable())?;
+        let agenda = sources::calendar(&app, calendar, &view, from, to, &valid).await;
+        if !valid() {
+            return Err(unavailable());
+        }
+        return Ok(ActivityReportResponse::Calendar(agenda));
+    }
+    let data = context
+        .insights(day, request.period, request.update, valid)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(ActivityReportResponse::Insights(Box::new(data)))
 }
 
 /// Typed on-demand port; preserves the UI service's provider, empty-day,
@@ -604,7 +713,11 @@ async fn generate_day(
     }
     let sources = AppSources {
         app: app.clone(),
-        profile: authorization.map(|(_, profile, _)| profile.to_owned()),
+        bound: authorization.is_some(),
+        profile: Some(sources::profile_for_notes(
+            authorization.map(|(_, profile, _)| profile),
+            || crate::commands::active_profile(&app),
+        )),
     };
     let zone = SystemZone;
     let provider = TrackedActivityProvider {

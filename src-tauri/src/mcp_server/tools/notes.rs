@@ -2,7 +2,7 @@
 //! MCP pages use character offsets and apply the MCP dictation retention floor.
 use super::{ToolCtx, ToolGroup};
 use crate::approval_broker::{external::ExternalCall, ApprovalKind, ApprovalRequest};
-use crate::db::repositories::dictation_history_cutoff_timestamp;
+use crate::db::repositories::{dictation_window, DictationWindow};
 use crate::db::repositories::{mcp_note_delete_target, mcp_project_target, Repositories};
 use crate::domain::types::AppError;
 use futures_util::future::BoxFuture;
@@ -78,12 +78,12 @@ pub(super) async fn call_note_tool(
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| AppError::new("agent_tool_arguments_invalid", "id is required."))?;
     let offset = character_offset(arguments, "textOffset")?;
-    let cutoff = dictation_history_cutoff_timestamp();
-    let row = read_dictation(&ctx.data.notes, &ctx.data.profile, id, Some(&cutoff)).await?;
+    let (row, window) =
+        read_dictation(&ctx.data.notes, &ctx.data.profile, id, ctx.data.now).await?;
     let text: String = row.get("text");
     let (page, total, next) = character_page(&text, offset, DICTATION_PAGE_CHARS);
     Ok(
-        json!({"id":row.get::<String,_>("id"),"language":row.get::<Option<String>,_>("language"),"createdAt":row.get::<String,_>("created_at"),"text":page,"textOffset":offset,"textTotalChars":total,"nextTextOffset":next}),
+        json!({"retentionDays":window.retention_days,"availableFrom":window.available_from,"id":row.get::<String,_>("id"),"language":row.get::<Option<String>,_>("language"),"createdAt":row.get::<String,_>("created_at"),"text":page,"textOffset":offset,"textTotalChars":total,"nextTextOffset":next}),
     )
 }
 
@@ -364,11 +364,15 @@ pub(crate) async fn read_dictation(
     pool: &SqlitePool,
     profile: &str,
     id: &str,
-    cutoff: Option<&str>,
-) -> Result<SqliteRow, AppError> {
-    query("SELECT id, text, language, created_at FROM dictation_history WHERE id = ? AND profile = ? AND (? IS NULL OR created_at >= ?)")
-        .bind(id).bind(profile).bind(cutoff).bind(cutoff).fetch_optional(pool).await?
-        .ok_or_else(|| AppError::new("dictation_not_found","No dictation with this id in the active profile."))
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(SqliteRow, DictationWindow), AppError> {
+    let mut tx = pool.begin().await?;
+    let window = dictation_window(&mut tx, profile, now).await?;
+    let row=query("SELECT id,text,language,created_at FROM dictation_history WHERE id=? AND profile=? AND julianday(created_at)>=julianday(?)")
+        .bind(id).bind(profile).bind(&window.available_from).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| AppError::new("dictation_not_found","No dictation with this id in the active profile."))?;
+    tx.commit().await?;
+    Ok((row, window))
 }
 
 pub(super) fn character_offset(arguments: &Value, key: &str) -> Result<usize, AppError> {

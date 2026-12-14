@@ -6,7 +6,10 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 /// since the previous inspection, unless the pasteboard declares concealed or
 /// transient types used by password managers.
 pub fn clipboard_text_if_changed(last_change_count: &mut isize) -> Option<String> {
-    let pasteboard = NSPasteboard::generalPasteboard();
+    changed_text(&NSPasteboard::generalPasteboard(), last_change_count)
+}
+
+fn changed_text(pasteboard: &NSPasteboard, last_change_count: &mut isize) -> Option<String> {
     let current_count = pasteboard.changeCount();
 
     if current_count == *last_change_count {
@@ -39,12 +42,19 @@ mod tests {
     #[test]
     fn test_clipboard_change_tracking() {
         let mut count = -1;
-        // First check may or may not return text, but will update count
-        let _ = clipboard_text_if_changed(&mut count);
+        // Never inspect or replace the owner's clipboard in tests.
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        board.clearContents();
+        let text = objc2_foundation::ns_string!("Clovy fixture");
+        assert!(board.setString_forType(text, unsafe { NSPasteboardTypeString }));
+        assert_eq!(
+            changed_text(&board, &mut count).as_deref(),
+            Some("Clovy fixture")
+        );
         assert!(count >= 0);
 
         // Immediate second check should return None (no change)
-        let second = clipboard_text_if_changed(&mut count);
+        let second = changed_text(&board, &mut count);
         assert_eq!(second, None);
     }
 }

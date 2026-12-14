@@ -491,7 +491,15 @@ async fn gateway_discovery_failure_omits_only_the_failed_server() {
     };
     let group = group(&broker, &http).await;
     let mut bad = McpServerDefinition::new("broken", McpTransport::StreamableHttp);
-    bad.url = Some("http://127.0.0.1:1/mcp".into());
+    // Windows may retry a refused connection past the discovery deadline.
+    // Fail the transport immediately on a port owned by this test.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    bad.url = Some(format!("http://{}/mcp", listener.local_addr().unwrap()));
+    let disconnect = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
     bad.safety.timeout_ms = 100;
     AgentMcpRepository::new(broker.pool().clone())
         .create(&bad)
@@ -511,6 +519,7 @@ async fn gateway_discovery_failure_omits_only_the_failed_server() {
     assert_eq!(diagnostic["state"], "unavailable");
     assert_eq!(diagnostic["action"], "check_connection");
     assert_eq!(group.catalog(&ctx).await.len(), 2);
+    disconnect.abort();
 }
 
 #[cfg(unix)]

@@ -55,6 +55,22 @@ pub async fn run_pass(
     run_pass_bounded(store, now, meetings, usize::MAX).await
 }
 
+/// Health rows contain no window identity. Read once per batch, including
+/// a final interruption after the last frame (e.g. a lock or exclusion).
+async fn interruptions(
+    store: &ActivityStore,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<DateTime<Utc>>, StoreError> {
+    use sqlx::{query::query, row::Row};
+    let rows=query("SELECT start_ms FROM capture_intervals WHERE level IS NULL AND start_ms>=? AND start_ms<=? ORDER BY start_ms")
+        .bind(from.timestamp_millis()).bind(to.timestamp_millis()).fetch_all(store.pool()).await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| DateTime::from_timestamp_millis(r.get(0)))
+        .collect())
+}
+
 /// Processes at most `max_frames` unprocessed frames. `meetings` are
 /// recording intervals (meeting audio evidence for the categorizer).
 pub async fn run_pass_bounded(
@@ -79,12 +95,24 @@ pub async fn run_pass_bounded(
         };
         let first_at = parse_time(&first.captured_at).unwrap_or(now);
         let last_at = parse_time(&last.captured_at).unwrap_or(now);
-        let (batch_from, batch_to) = (first_at.min(last_at), first_at.max(last_at));
+        let (batch_from, batch_to) = frames
+            .iter()
+            .filter_map(|f| parse_time(&f.captured_at))
+            .fold((first_at, last_at), |(lo, hi), time| {
+                (lo.min(time), hi.max(time))
+            });
 
         let mut input_times: Vec<DateTime<Utc>> = store
             .input_events_between(batch_from - INPUT_MARGIN, batch_to + INPUT_MARGIN)
             .await?
             .iter()
+            .filter(|event| {
+                matches!(
+                    event.kind,
+                    crate::activity::store::InputEventKind::Click
+                        | crate::activity::store::InputEventKind::Key
+                )
+            })
             .filter_map(|event| parse_time(&event.occurred_at))
             .collect();
         input_times.sort_unstable();
@@ -99,7 +127,26 @@ pub async fn run_pass_bounded(
         };
 
         let mut events: Vec<TimelineEvent> = Vec::new();
+        let since = state
+            .builder
+            .last_frame
+            .as_ref()
+            .map_or(batch_from, |frame| frame.at.min(batch_from));
+        let marks = interruptions(store, since, batch_to).await?;
+        let mut marks = marks.into_iter().peekable();
         for frame in &frames {
+            if let Some(at) = parse_time(&frame.captured_at) {
+                while let Some(cut) = marks.next_if(|mark| *mark <= at) {
+                    if state
+                        .builder
+                        .last_frame
+                        .as_ref()
+                        .is_some_and(|prev| prev.at <= cut)
+                    {
+                        builder::interrupt(&mut state.builder, cut, &mut events);
+                    }
+                }
+            }
             builder::push_frame(&mut state.builder, frame, &signals, &mut events);
         }
         db::persist_batch(
@@ -122,6 +169,11 @@ pub async fn run_pass_bounded(
         return Ok(report);
     }
     let mut events = Vec::new();
+    if let Some(last) = state.builder.last_frame.as_ref() {
+        if let Some(cut) = interruptions(store, last.at, now).await?.first() {
+            builder::interrupt(&mut state.builder, *cut, &mut events);
+        }
+    }
     builder::expire(&mut state.builder, now, &mut events);
     if !events.is_empty() {
         db::persist_batch(store, &mut state, &events, meetings, None).await?;

@@ -1,6 +1,6 @@
 //! The hour report: one call per completed hour with activity, answering a
 //! short summary and the hour's activities with estimated minutes. The
-//! minutes shown are Clovy's: the hour's measured active minutes split by the
+//! minutes shown are Clovy's: observed intervals first, then only the estimable remainder split by the
 //! model's estimates used only as weights. Each activity names the measured
 //! sessions it happened in; their bounds, clipped to the hour, become the
 //! activity's periods. A period says where the activity was located (a
@@ -25,10 +25,22 @@ pub struct ActivityPeriod {
     pub ended_at: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimeOrigin {
+    Observed,
+    Estimated,
+    Unassigned,
+    #[default]
+    Legacy,
+}
+
 /// One activity of an hour report, with Clovy's measured seconds and rounded minutes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HourActivity {
+    #[serde(default)]
+    pub origin: TimeOrigin,
     pub description: String,
     pub minutes: i64,
     #[serde(default)]
@@ -198,6 +210,157 @@ pub fn parse_answer(value: &Value) -> Option<HourAnswer> {
     })
 }
 
+/// Consume only the exclusive foreground pieces of ActivityReport v2.
+/// The clock advances in ms, rounding once across boundaries, so a split
+/// cannot manufacture seconds. Missing evidence and conflicts stay unassigned.
+pub(super) fn allocate(
+    report: &crate::activity::timeline::stats::ActivityReport,
+    answer: &HourAnswer,
+    sessions: &[SessionLine],
+) -> Vec<HourActivity> {
+    use crate::activity::attribution::Confidence;
+    let mut verified = std::collections::BTreeMap::<String, (i64, Vec<ActivityPeriod>)>::new();
+    let mut estimable = 0;
+    let mut allowed = Vec::new();
+    let mut cursor = i64::MIN;
+    for p in report.objectives.iter().flat_map(|o| &o.pieces) {
+        let a = p.start_ms.max(cursor);
+        let b = p.end_ms;
+        if b <= a {
+            continue;
+        }
+        cursor = b;
+        let attr = &p.attribution;
+        if attr.pending {
+            continue;
+        }
+        match (attr.confidence, attr.objective.as_ref()) {
+            (Confidence::Verified, Some(name)) => {
+                let entry = verified.entry(name.clone()).or_default();
+                entry.0 += b - a;
+                if let (Some(start), Some(end)) = (
+                    DateTime::from_timestamp_millis(a),
+                    DateTime::from_timestamp_millis(b),
+                ) {
+                    entry.1.push(ActivityPeriod {
+                        started_at: timestamp(start),
+                        ended_at: timestamp(end),
+                    });
+                }
+            }
+            (Confidence::Estimated, Some(_)) => {
+                estimable += b - a;
+                allowed.push((a, b));
+            }
+            _ => {}
+        }
+    }
+    // Keep the provider's numbering for placements, but remove confirmed
+    // objectives and references entirely outside the estimable intervals
+    // from the allocation. An unknown session number is not evidence.
+    let eligible = answer
+        .activities
+        .iter()
+        .map(|activity| {
+            if verified.keys().any(|name| {
+                name.trim().to_lowercase() == activity.description.trim().to_lowercase()
+            }) {
+                return false;
+            }
+            let mut known = false;
+            for session in activity
+                .sessions
+                .iter()
+                .filter_map(|&n| sessions.get(usize::try_from(n).ok()?.checked_sub(1)?))
+            {
+                known = true;
+                if allowed.iter().any(|&(a, b)| {
+                    session.started_at.timestamp_millis() < b
+                        && session.ended_at.timestamp_millis() > a
+                }) {
+                    return true;
+                }
+            }
+            !known
+        })
+        .collect::<Vec<_>>();
+    let mut observed = Vec::new();
+    let mut reserved = 0;
+    for (description, (duration, periods)) in verified {
+        let seconds = (reserved + duration) / 1000 - reserved / 1000;
+        reserved += duration;
+        if seconds > 0 {
+            observed.push(HourActivity {
+                description,
+                seconds: Some(seconds),
+                minutes: (seconds + 30) / 60,
+                origin: TimeOrigin::Observed,
+                periods: Some(coalesce(periods)),
+            });
+        }
+    }
+    let total = report.foreground_ms / 1000;
+    let balance = if !eligible.contains(&true) {
+        0
+    } else {
+        (reserved + estimable) / 1000 - reserved / 1000
+    };
+    let mut rows = if balance > 0 {
+        assemble(answer, balance, sessions)
+    } else {
+        vec![]
+    };
+    if balance > 0 && eligible.contains(&false) {
+        let weights = answer
+            .activities
+            .iter()
+            .zip(&eligible)
+            .filter_map(|(a, &ok)| ok.then_some(a.minutes))
+            .collect::<Vec<_>>();
+        let mut shares = normalize_seconds(balance, &weights).into_iter();
+        for (row, ok) in rows.iter_mut().zip(eligible) {
+            let seconds = if ok { shares.next().unwrap_or(0) } else { 0 };
+            row.seconds = Some(seconds);
+            row.minutes = (seconds + 30) / 60;
+        }
+    }
+    // A named session may include confirmed work. Its estimated sittings
+    // can cover only the leftover parts of the session.
+    for row in &mut rows {
+        let mut clipped = vec![];
+        for period in row.periods.take().into_iter().flatten() {
+            let (Some(start), Some(end)) =
+                (parse_time(&period.started_at), parse_time(&period.ended_at))
+            else {
+                continue;
+            };
+            for &(a, b) in &allowed {
+                let lo = start.timestamp_millis().max(a);
+                let hi = end.timestamp_millis().min(b);
+                if lo < hi {
+                    clipped.push(ActivityPeriod {
+                        started_at: timestamp(DateTime::from_timestamp_millis(lo).unwrap()),
+                        ended_at: timestamp(DateTime::from_timestamp_millis(hi).unwrap()),
+                    });
+                }
+            }
+        }
+        row.periods = (!clipped.is_empty()).then(|| coalesce(clipped));
+    }
+    rows.extend(observed);
+    let remaining = total - reserved / 1000 - balance;
+    if remaining > 0 {
+        rows.push(HourActivity {
+            description: String::new(),
+            origin: TimeOrigin::Unassigned,
+            seconds: Some(remaining),
+            minutes: (remaining + 30) / 60,
+            periods: None,
+        });
+    }
+    rows
+}
+
 /// The answer's activities with Clovy's seconds and rounded minutes, in the
 /// model's order. An activity's periods are the measured bounds of the sessions
 /// it names (unknown numbers ignored); naming none leaves it known by hour only.
@@ -229,6 +392,7 @@ pub fn assemble(
                     }),
             );
             HourActivity {
+                origin: TimeOrigin::Estimated,
                 description: activity.description.clone(),
                 minutes: (seconds + 30).div_euclid(60),
                 seconds: Some(seconds),
@@ -405,12 +569,14 @@ mod tests {
             activities,
             vec![
                 HourActivity {
+                    origin: TimeOrigin::Estimated,
                     description: "Fixed the login bug".into(),
                     minutes: 21,
                     seconds: Some(1260),
                     periods: None,
                 },
                 HourActivity {
+                    origin: TimeOrigin::Estimated,
                     description: "Reviewed a PR".into(),
                     minutes: 21,
                     seconds: Some(1260),

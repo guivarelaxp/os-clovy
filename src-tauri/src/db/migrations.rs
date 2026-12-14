@@ -1452,6 +1452,19 @@ const MIGRATIONS: &[Migration] = &[
              ON recording_marks (note_id, created_at);",
         )],
     },
+    Migration {
+        version: 59,
+        name: "profile_dictation_retention",
+        requirements: &[SchemaRequirement::Table("dictation_retention")],
+        steps: &[MigrationStep::Sql(
+            "CREATE TABLE IF NOT EXISTS dictation_retention(
+                profile TEXT PRIMARY KEY NOT NULL,
+                days INTEGER NOT NULL CHECK(days IN (7,30,90)),
+                floor_ms INTEGER NOT NULL,
+                revision INTEGER NOT NULL
+             );",
+        )],
+    },
 ];
 
 const NOTE_REVISION_COLUMN: &[ColumnDefinition] = &[ColumnDefinition {
@@ -2420,9 +2433,73 @@ mod tests {
                 (56, "interrupt_unresolved_tool_calls".to_string()),
                 (57, "meeting_video".to_string()),
                 (58, "recording_marks".to_string()),
+                (59, "profile_dictation_retention".to_string()),
             ]
         );
         assert_latest_stamp(&pool).await;
+    }
+
+    #[tokio::test]
+    async fn activity_stage8_dictation_policy_upgrade_is_atomic_and_keeps_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx_sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("notes.sqlite3"))
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        run_migration_catalog(&pool, &MIGRATIONS[..58])
+            .await
+            .unwrap();
+        for profile in ["default", "work"] {
+            query("INSERT INTO dictation_history(id,profile,text,provider,created_at) VALUES(?,?,'Synthetic','fixture','2026-09-29T12:00:00Z')").bind(profile).bind(profile).execute(&pool).await.unwrap();
+        }
+        query("CREATE TRIGGER fault BEFORE INSERT ON schema_migrations WHEN NEW.version=59 BEGIN SELECT RAISE(ABORT,'stage8 notes'); END").execute(&pool).await.unwrap();
+        assert!(run_migrations(&pool)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("stage8 notes"));
+        pool.close().await;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        assert!(!table_exists(&pool, "dictation_retention").await);
+        assert_eq!(
+            query("SELECT max(version) FROM schema_migrations")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .get::<i64, _>(0),
+            58
+        );
+        query("DROP TRIGGER fault").execute(&pool).await.unwrap();
+        for _ in 0..2 {
+            run_migrations(&pool).await.unwrap();
+            assert_latest_stamp(&pool).await;
+            for profile in ["default", "work"] {
+                let mut tx = pool.begin().await.unwrap();
+                let now = "2026-10-01T00:00:00Z".parse().unwrap();
+                let w = crate::db::repositories::dictation_window(&mut tx, profile, now)
+                    .await
+                    .unwrap();
+                assert_eq!(w.retention_days, 7);
+                assert_eq!(
+                    query("SELECT id,text FROM dictation_history WHERE profile=?")
+                        .bind(profile)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .unwrap()
+                        .get::<String, _>(0),
+                    profile
+                );
+                tx.commit().await.unwrap();
+            }
+        }
     }
 
     #[tokio::test]
@@ -2852,6 +2929,7 @@ mod tests {
                 (56, "interrupt_unresolved_tool_calls".to_string()),
                 (57, "meeting_video".to_string()),
                 (58, "recording_marks".to_string()),
+                (59, "profile_dictation_retention".to_string()),
             ]
         );
 

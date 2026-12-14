@@ -135,7 +135,8 @@ impl ActivityStore {
             "INSERT INTO coding_agent_blocks
                 (source, session_id, started_at, ended_at, cwd, project, title, first_prompt,
                  prompt_count, reply_count, active_seconds, transcript, state, sealed_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             WHERE NOT EXISTS(SELECT 1 FROM activity_removals WHERE start_ms<=? AND end_ms>?)
              ON CONFLICT(source, session_id, started_at) DO UPDATE SET
                 ended_at = excluded.ended_at,
                 cwd = excluded.cwd,
@@ -165,7 +166,7 @@ impl ActivityStore {
         .bind(&block.transcript)
         .bind(state.as_str())
         .bind(block.sealed.then(|| timestamp(now)))
-        .bind(timestamp(now))
+        .bind(timestamp(now)).bind(block.ended_at.timestamp_millis()).bind(block.started_at.timestamp_millis())
         .execute(self.pool())
         .await?
         .rows_affected();

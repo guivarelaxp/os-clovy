@@ -118,13 +118,25 @@ pub enum ActivityAccess {
         store: ActivityStore,
         settings: ActivitySettings,
     },
+    /// Only a trusted host adapter can supply scoped session links. No MCP
+    /// argument, text match or client name can manufacture this capability.
+    Linked {
+        store: ActivityStore,
+        settings: ActivitySettings,
+        scope: crate::activity::sources::Scope,
+        bindings: Vec<(i64, crate::activity::sources::SourceEvent)>,
+    },
     /// Capture is on but the history cannot be read right now.
     Unavailable(AppError),
 }
 
 impl ActivityAccess {
     pub fn offered(&self) -> bool {
-        !matches!(self, ActivityAccess::Off)
+        match self {
+            Self::Off => false,
+            Self::Open { settings, .. } | Self::Linked { settings, .. } => settings.enabled,
+            Self::On | Self::Unavailable(_) => true,
+        }
     }
 }
 

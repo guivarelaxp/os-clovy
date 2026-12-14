@@ -110,9 +110,10 @@ pub struct WorkstreamMinutesDto {
 }
 
 /// The summary's charts and totals, read from the data at display time.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DayPanelsDto {
+    pub measurement: super::trends::Measurement,
     pub focused_ms: i64,
     pub idle_ms: i64,
     pub away_ms: i64,
@@ -120,6 +121,7 @@ pub struct DayPanelsDto {
     pub top_apps: Vec<AppTime>,
     pub hours: Vec<HourFocusDto>,
     pub workstreams: Vec<WorkstreamMinutesDto>,
+    pub dictation_count: usize,
     pub meeting_count: i64,
     pub meeting_ms: i64,
     pub coding_agent_blocks: i64,
@@ -135,6 +137,8 @@ pub fn panels(
 ) -> DayPanelsDto {
     let recorded: Vec<&MeetingNote> = meetings.iter().filter(|note| note.recorded).collect();
     DayPanelsDto {
+        measurement: Default::default(),
+        dictation_count: 0,
         focused_ms: stats.focused_ms,
         idle_ms: stats.idle_ms,
         away_ms: stats.away_ms,
@@ -391,4 +395,137 @@ mod tests {
         assert!(answer.standup.blockers.is_empty());
         assert!(parse_answer(&json!({"headline": " ", "narrative": ""})).is_none());
     }
+}
+
+/// Outcome signals are supplied only by the authorized source adapter. Item
+/// identity, run identity and explicit validation have different lifetimes.
+#[derive(Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    name: String,
+    human_ms: i64,
+    origins: std::collections::BTreeSet<String>,
+    sources: std::collections::BTreeSet<crate::activity::sources::Source>,
+    execution_ms: Option<i64>,
+    waiting_ms: Option<i64>,
+    failed: usize,
+    attempts: usize,
+    interventions: usize,
+    completed: usize,
+    delivered: usize,
+    blocked: usize,
+    reopened: usize,
+}
+#[derive(Default)]
+struct Outcomes {
+    project: Project,
+    completed: std::collections::HashSet<(crate::activity::sources::Source, String)>,
+    accepted: std::collections::HashSet<(crate::activity::sources::Source, String)>,
+    attempts: std::collections::HashSet<(crate::activity::sources::Source, String, String)>,
+    execution: Vec<(i64, i64)>,
+    waiting: Vec<(i64, i64)>,
+}
+pub fn projects(
+    report: &crate::activity::timeline::stats::ActivityReport,
+    scope: &crate::activity::sources::Scope,
+) -> Vec<Project> {
+    use crate::activity::timeline::stats::union;
+    let mut groups = agent_outcomes(report, scope);
+    for piece in report.objectives.iter().flat_map(|o| &o.pieces) {
+        let Some(name) = piece
+            .attribution
+            .objective
+            .as_ref()
+            .filter(|_| !piece.interruption && !piece.attribution.pending)
+        else {
+            continue;
+        };
+        let row = &mut groups.entry(name.clone()).or_default().project;
+        row.human_ms += super::trends::overlap(&report.interactions, piece.start_ms, piece.end_ms);
+        row.origins
+            .insert(format!("{:?}", piece.attribution.origin).to_lowercase());
+    }
+    let elapsed = |spans: Vec<(i64, i64)>| {
+        (!spans.is_empty()).then(|| union(spans).into_iter().map(|(a, b)| b - a).sum::<i64>())
+    };
+    groups
+        .into_iter()
+        .map(|(name, g)| Project {
+            name,
+            attempts: g.attempts.len(),
+            completed: g.completed.len(),
+            delivered: g.accepted.len(),
+            execution_ms: elapsed(g.execution),
+            waiting_ms: elapsed(g.waiting),
+            ..g.project
+        })
+        .collect()
+}
+
+fn agent_outcomes(
+    report: &crate::activity::timeline::stats::ActivityReport,
+    scope: &crate::activity::sources::Scope,
+) -> std::collections::BTreeMap<String, Outcomes> {
+    use crate::activity::sources::Kind;
+    let mut groups = std::collections::BTreeMap::<String, Outcomes>::new();
+    let mut open = std::collections::HashMap::new();
+    for e in scope.reconcile(&report.events) {
+        let name = format!("#{}", &e.project_ref[..12]);
+        let group = groups.entry(name).or_default();
+        let row = &mut group.project;
+        row.sources.insert(e.source);
+        let item = (e.source, e.external_ref.clone());
+        match e.kind {
+            Kind::Result => {
+                group.completed.insert(item.clone());
+            }
+            Kind::Accepted if group.completed.contains(&item) => {
+                group.accepted.insert(item.clone());
+            }
+            Kind::Reopened => row.reopened += 1,
+            Kind::Blocked => row.blocked += 1,
+            Kind::Failed => row.failed += 1,
+            Kind::Approval => row.interventions += 1,
+            _ => {}
+        }
+        let Some(run) = e.run_ref else { continue };
+        if !matches!(
+            e.kind,
+            Kind::Run | Kind::Wait | Kind::Result | Kind::Approval | Kind::Blocked | Kind::Failed
+        ) {
+            continue;
+        }
+        let key = (e.source, e.project_ref, e.external_ref.clone(), run.clone());
+        if let Some((prior, start)) = open.remove(&key) {
+            if e.at > start {
+                let list = if prior == Kind::Run {
+                    &mut group.execution
+                } else {
+                    &mut group.waiting
+                };
+                list.push((start, e.at));
+            }
+        }
+        if e.kind == Kind::Run {
+            group.attempts.insert((e.source, e.external_ref, run));
+        }
+        if matches!(e.kind, Kind::Run | Kind::Wait) {
+            open.insert(key, (e.kind, e.at));
+        }
+    }
+    groups
+}
+
+/// Use the same closed, authorized runs as the per-project breakdown. A
+/// second agent executing concurrently does not advance the clock twice.
+pub(crate) fn execution_intervals(
+    report: &crate::activity::timeline::stats::ActivityReport,
+    scope: &crate::activity::sources::Scope,
+) -> Vec<(i64, i64)> {
+    crate::activity::timeline::stats::union(
+        agent_outcomes(report, scope)
+            .into_values()
+            .flat_map(|g| g.execution)
+            .collect(),
+    )
 }

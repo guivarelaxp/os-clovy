@@ -1,7 +1,7 @@
 //! Deterministic session categorizer: ten categories scored from evidence
 //! (app, window titles and URLs weighted by focus share, captured text, and
 //! meeting audio). No model is called. The winner's share of the total score
-//! is its confidence; under `CONFIDENCE_FLOOR` the session is idle/personal.
+//! is its confidence; under `CONFIDENCE_FLOOR` the session is unknown.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,7 @@ pub enum Category {
     DeploymentDevops,
     Research,
     IdlePersonal,
+    Unknown,
 }
 
 impl Category {
@@ -56,6 +57,7 @@ impl Category {
             Category::DeploymentDevops => "deployment_devops",
             Category::Research => "research",
             Category::IdlePersonal => "idle_personal",
+            Category::Unknown => "unknown",
         }
     }
 
@@ -63,7 +65,7 @@ impl Category {
         Category::ALL
             .into_iter()
             .find(|category| category.as_db() == value)
-            .unwrap_or(Category::IdlePersonal)
+            .unwrap_or(Category::Unknown)
     }
 
     fn index(self) -> usize {
@@ -420,8 +422,7 @@ fn window_category(window: &str) -> Option<(Category, f32)> {
     } else if contains_any(window, IDLE_TOKENS) {
         Category::IdlePersonal
     } else {
-        // Unknown title: a small research nudge, as benefit of the doubt.
-        return Some((Category::Research, 0.4));
+        return None;
     };
     Some((category, 1.0))
 }
@@ -493,7 +494,7 @@ pub fn categorize(evidence: &SessionEvidence<'_>) -> (Category, f32) {
     score_text(evidence.text, &mut scores);
     let (category, confidence) = scores.winner();
     if confidence < CONFIDENCE_FLOOR {
-        (Category::IdlePersonal, confidence)
+        (Category::Unknown, confidence)
     } else {
         (category, confidence)
     }
@@ -683,14 +684,19 @@ mod tests {
             meeting_audio: false,
         });
         assert!(confidence < CONFIDENCE_FLOOR, "confidence {confidence}");
-        assert_eq!(category, Category::IdlePersonal);
+        assert_eq!(category, Category::Unknown);
     }
 
     #[test]
-    fn no_evidence_is_idle_personal() {
+    fn no_evidence_is_unknown() {
+        assert_eq!(classify("Unknown", None, &[], "", false), Category::Unknown);
+    }
+
+    #[test]
+    fn precision_unknown_is_not_personal_time() {
         assert_eq!(
-            classify("Unknown", None, &[], "", false),
-            Category::IdlePersonal
+            serde_json::to_value(classify("Opaque", None, &[], "", false)).unwrap(),
+            "unknown"
         );
     }
 }

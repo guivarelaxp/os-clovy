@@ -1,3 +1,4 @@
+import { DayActivityReport } from "./DayActivityReport";
 import { useEffect, useRef, useState } from "react";
 import { IconArrowRotateClockwise } from "central-icons/IconArrowRotateClockwise";
 import { IconCircleInfo } from "central-icons/IconCircleInfo";
@@ -24,6 +25,8 @@ import { useDayIntelligence } from "./use-day-intelligence";
 export type DaySummaryPanelProps = {
   /** Local day, "YYYY-MM-DD". */
   day: string;
+  onInspect?: (id: number) => void;
+  initialProjects?: boolean;
   onNavigateToSettings?: (tab: "activity" | "models") => void;
 };
 
@@ -57,7 +60,12 @@ function providerName(provider: string): string {
   return provider.replace(/^(cli|endpoint):/, "");
 }
 
-export function DaySummaryPanel({ day, onNavigateToSettings }: DaySummaryPanelProps) {
+export function DaySummaryPanel({
+  day,
+  onNavigateToSettings,
+  onInspect,
+  initialProjects,
+}: DaySummaryPanelProps) {
   const t = useT();
   const locale = useLocale();
   const { data, error: loadError, reload, replace } = useDayIntelligence(day);
@@ -187,6 +195,15 @@ export function DaySummaryPanel({ day, onNavigateToSettings }: DaySummaryPanelPr
           </div>
         </header>
 
+        {data.panels.measurement?.version === 2 ? (
+          <DayActivityReport
+            day={day}
+            key={`${day}-${data.panels.measurement.revision}`}
+            measurement={data.panels.measurement}
+            inspect={onInspect}
+            initial={initialProjects ? "projects" : undefined}
+          />
+        ) : null}
         {data.provider !== "ready" ? (
           <div className="day-summary-notice" role="status">
             <IconCircleInfo size={16} aria-hidden="true" />
@@ -299,7 +316,7 @@ function DayPanels({ panels }: { panels: DayPanelsDto }) {
       </h4>
       <div className="day-panels-metrics">
         <div className="timeline-metric-card" data-panel="focused">
-          <span className="timeline-metric-label">{t("activity.stats.focused")}</span>
+          <span className="timeline-metric-label">{t("activity.report.foreground")}</span>
           <span className="timeline-metric-value">{formatDuration(panels.focusedMs, locale)}</span>
         </div>
         <div className="timeline-metric-card" data-panel="idle">
@@ -441,23 +458,44 @@ function HourReports({ reports }: { reports: HourReportDto[] }) {
               <div className="day-hour-header">
                 <span className="day-hour-label">{`${report.hour.slice(11, 13)}:00`}</span>
                 <span className="day-hour-minutes">
-                  {formatDuration(report.activeMinutes * 60_000, locale)}
+                  {formatDuration(
+                    report.activities.some((a) => a.seconds != null)
+                      ? report.activities.reduce((n, a) => n + (a.seconds ?? a.minutes * 60), 0) *
+                          1000
+                      : report.activeMinutes * 60_000,
+                    locale,
+                  )}
                 </span>
               </div>
               <p className="day-hour-summary">{report.summary}</p>
               <ul className="day-hour-activities">
-                {report.activities.map((activity) => (
-                  <li key={activity.description} className="day-hour-activity">
-                    <span className="day-hour-activity-minutes">
-                      {formatDuration(
-                        (activity.seconds != null ? activity.seconds : activity.minutes * 60) *
-                          1000,
-                        locale,
-                      )}
-                    </span>
-                    <span>{activity.description}</span>
-                  </li>
-                ))}
+                {report.activities
+                  .filter((a) => a.seconds !== 0)
+                  .map((activity) => (
+                    <li
+                      key={JSON.stringify([
+                        activity.description,
+                        activity.origin,
+                        activity.periods,
+                      ])}
+                      className="day-hour-activity"
+                    >
+                      <span className="day-hour-activity-minutes">
+                        {formatDuration(
+                          (activity.seconds != null ? activity.seconds : activity.minutes * 60) *
+                            1000,
+                          locale,
+                        )}
+                      </span>
+                      <span>
+                        <span>{activity.description}</span>
+                        {activity.description ? " · " : ""}
+                        <span className="day-hour-origin">
+                          {t(`dayIntelligence.report.${activity.origin ?? "legacy"}`)}
+                        </span>
+                      </span>
+                    </li>
+                  ))}
               </ul>
             </li>
           ))}

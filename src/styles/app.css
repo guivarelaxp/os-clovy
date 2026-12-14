@@ -19341,3 +19341,120 @@ button.connector-approvals-info {
   overflow: visible;
   text-overflow: clip;
 }
+
+.retention-row .dialog-input {
+  inline-size: min(100%, 12em);
+  min-inline-size: 10em;
+  padding: var(--sp-1) var(--sp-2);
+  height: var(--control-xl);
+}
+.retention-row .settings-row-description,
+.settings-group-description.retention-copy {
+  color: var(--body-copy);
+}
+.retention-row .dialog-input:focus-visible {
+  box-shadow: none;
+  outline: var(--focus-outline-width) solid var(--foreground);
+  outline-offset: var(--sp-1);
+}
+@media (max-width: 680px) {
+  .retention-row.settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-4);
+  }
+}
+
+.retention-impact {
+  color: var(--body-copy);
+}
+.retention-dialog .dialog-description {
+  margin-top: 0;
+}
+
+.dialog-card.retention-dialog .primary-destructive {
+  color: var(--primary-foreground);
+}
+
+.dialog-card.retention-dialog button:focus-visible {
+  outline: var(--focus-outline-width) solid var(--foreground);
+  outline-offset: var(--sp-1);
+  box-shadow: none;
+}
+
+.trace-exchange {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.trace-exchange .settings-row-description {
+  color: var(--body-copy);
+}
+.trace-exchange .trace-review {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-4);
+}
+.trace-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14em), 1fr));
+  gap: var(--sp-5);
+}
+.trace-fields label {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+  font-size: var(--fs-md);
+}
+.trace-fields input.dialog-input {
+  min-width: 0;
+  width: 100%;
+  height: var(--control-xl);
+  padding: var(--sp-1) var(--sp-2);
+  caret-color: var(--foreground);
+}
+.trace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+}
+.trace-exchange :is(.btn, .dialog-input):focus-visible {
+  box-shadow: none;
+  outline: var(--focus-outline-width) solid var(--foreground);
+  outline-offset: var(--sp-1);
+}
+.trace-exchange table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--fs-md);
+}
+.trace-exchange :is(th, td) {
+  padding-block: var(--sp-2);
+  text-align: end;
+  font-weight: 400;
+}
+.trace-exchange th:first-child {
+  text-align: start;
+}
+.trace-exchange thead th {
+  color: var(--body-copy);
+  font-size: var(--fs-sm);
+}
+.trace-exchange tr {
+  border-bottom: 1px solid var(--border-subtle);
+}
+@container (max-width: 28em) {
+  .trace-exchange .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: stretch;
+    gap: var(--sp-4);
+  }
+  .trace-exchange .settings-row > .btn {
+    justify-self: start;
+  }
+}
+.trace-exchange .btn[hidden] {
+  display: none;
+}
+
+.trace-exchange .trace-notice {
+  margin-top: var(--sp-4);
+}

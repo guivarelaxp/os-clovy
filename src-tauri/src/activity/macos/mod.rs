@@ -7,6 +7,8 @@
 pub mod ax;
 pub mod clipboard;
 pub mod disk;
+pub(super) mod foreground;
+use super::platform::Change;
 pub mod input_tap;
 pub(crate) mod native;
 pub mod ocr;
@@ -73,6 +75,32 @@ impl ActivityPlatform for MacActivityPlatform {
         autoreleasepool(|_| ax::focused_window(&mut self.chromium_settled_pids))
     }
 
+    fn document_reference(
+        &mut self,
+        window: &WindowDescriptor,
+    ) -> Option<(String, Option<String>)> {
+        autoreleasepool(|_| ax::document(window))
+    }
+    fn discard_clipboard(&mut self) {
+        self.last_clipboard_change_count =
+            autoreleasepool(|_| objc2_app_kit::NSPasteboard::generalPasteboard().changeCount());
+    }
+
+    fn describe_focus(&mut self, accessibility: bool) -> Option<WindowDescriptor> {
+        if accessibility {
+            return self.focused_window();
+        }
+        autoreleasepool(|_| {
+            let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+            Some(WindowDescriptor {
+                pid: app.processIdentifier(),
+                app_name: app.localizedName()?.to_string(),
+                bundle_id: Some(app.bundleIdentifier()?.to_string()),
+                ..Default::default()
+            })
+        })
+    }
+
     fn system_idle_ms(&self) -> Option<u64> {
         // Aggregate duration, not an event tap: no input contents or
         // input-monitoring request are involved.
@@ -84,6 +112,31 @@ impl ActivityPlatform for MacActivityPlatform {
         };
         let idle = std::time::Duration::try_from_secs_f64(seconds).ok()?;
         u64::try_from(idle.as_millis()).ok()
+    }
+
+    fn parallel_windows(&mut self) -> Option<Vec<(WindowDescriptor, bool)>> {
+        if !self.permissions().screen_recording.is_granted() {
+            return None;
+        }
+        autoreleasepool(|_| window_states(None))
+    }
+    fn audio_activity(&mut self) -> super::parallel::AudioActivity {
+        process_audio::read()
+    }
+    fn audio_windows(&mut self, pids: &[i32]) -> Vec<WindowDescriptor> {
+        autoreleasepool(|_| {
+            if !self.permissions().screen_recording.is_granted() {
+                return pids.iter().filter_map(|pid| {
+                    let app=objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(*pid)?;
+                    Some(WindowDescriptor{pid:*pid,app_name:app.localizedName()?.to_string(),bundle_id:Some(app.bundleIdentifier()?.to_string()),..Default::default()})
+                }).collect();
+            }
+            window_states(Some(pids))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(w, _)| w)
+                .collect()
+        })
     }
 
     fn secondary_windows(&mut self) -> Vec<WindowDescriptor> {
@@ -148,5 +201,141 @@ mod tests {
         let _ = platform.permissions();
         assert_eq!(platform.drain_input_events().len(), 0);
         assert!(platform.free_disk_bytes(Path::new("/")).is_some());
+    }
+}
+
+fn window_states(pids: Option<&[i32]>) -> Option<Vec<(WindowDescriptor, bool)>> {
+    let windows = native::window_list(false)?;
+    Some(
+        windows
+            .into_iter()
+            .filter(|w| {
+                w.layer == 0
+                    && w.bounds.width > 0.0
+                    && w.bounds.height > 0.0
+                    && pids.map_or(true, |ids| ids.contains(&w.pid))
+            })
+            .filter_map(|w| {
+                let app =
+                    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(
+                        w.pid,
+                    )?;
+                Some((
+                    WindowDescriptor {
+                        pid: w.pid,
+                        app_name: app.localizedName()?.to_string(),
+                        bundle_id: Some(app.bundleIdentifier()?.to_string()),
+                        window_title: Some(w.title),
+                        window_id: Some(w.window_id),
+                        ..Default::default()
+                    },
+                    w.is_on_screen,
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// Core Audio HAL process properties only. No AudioUnit, tap, callback or IO.
+mod process_audio {
+    use crate::activity::parallel::AudioActivity;
+    use std::ptr::null;
+    #[repr(C)]
+    struct Address {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyDataSize(
+            id: u32,
+            address: *const Address,
+            qualifier_size: u32,
+            qualifier: *const std::ffi::c_void,
+            size: *mut u32,
+        ) -> i32;
+        fn AudioObjectGetPropertyData(
+            id: u32,
+            address: *const Address,
+            qualifier_size: u32,
+            qualifier: *const std::ffi::c_void,
+            size: *mut u32,
+            data: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    fn address(key: &[u8; 4]) -> Address {
+        Address {
+            selector: u32::from_be_bytes(*key),
+            scope: u32::from_be_bytes(*b"glob"),
+            element: 0,
+        }
+    }
+    fn property(id: u32, key: &[u8; 4]) -> Option<u32> {
+        let mut size = 4;
+        let mut value = 0u32;
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                id,
+                &address(key),
+                0,
+                null(),
+                &mut size,
+                (&mut value as *mut u32).cast(),
+            )
+        };
+        (status == 0 && size == 4).then_some(value)
+    }
+    fn processes() -> Option<Vec<u32>> {
+        let key = address(b"prs#");
+        let mut size = 0;
+        if unsafe { AudioObjectGetPropertyDataSize(1, &key, 0, null(), &mut size) } != 0
+            || size > 65536
+            || size % 4 != 0
+        {
+            return None;
+        }
+        let mut objects = vec![0u32; size as usize / 4];
+        if size > 0
+            && unsafe {
+                AudioObjectGetPropertyData(
+                    1,
+                    &key,
+                    0,
+                    null(),
+                    &mut size,
+                    objects.as_mut_ptr().cast(),
+                )
+            } != 0
+        {
+            return None;
+        }
+        objects.truncate(size as usize / 4);
+        Some(objects)
+    }
+    pub(super) fn read() -> AudioActivity {
+        let Some(objects) = processes() else {
+            return AudioActivity::default();
+        };
+        let active = |device: &[u8; 4], selector: &[u8; 4]| {
+            if property(1, device)? == 0 {
+                return None;
+            }
+            let mut pids = Vec::new();
+            for &id in &objects {
+                if property(id, selector)? != 0 {
+                    let pid = i32::try_from(property(id, b"ppid")?).ok()?;
+                    if pid <= 0 {
+                        return None;
+                    }
+                    pids.push(pid);
+                }
+            }
+            Some(pids)
+        };
+        AudioActivity {
+            output: active(b"dOut", b"piro"),
+            microphone: active(b"dIn ", b"piri"),
+        }
     }
 }

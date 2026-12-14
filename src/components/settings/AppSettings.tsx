@@ -1,3 +1,4 @@
+import { DictationRetention } from "./RetentionSettings";
 import {
   DEFAULT_GROQ_TRANSCRIPTION_MODEL,
   LocalTranscriptionSettings,
@@ -1674,6 +1675,7 @@ export function AppSettings({
                       ) : null}
                     </div>
                   </div>
+                  <DictationRetention />
                 </div>
               </div>
             </section>

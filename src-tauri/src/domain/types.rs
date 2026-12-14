@@ -421,6 +421,7 @@ pub struct DictationHistoryItemDto {
 pub struct ListDictationHistoryResponse {
     pub items: Vec<DictationHistoryItemDto>,
     pub retention_days: i64,
+    pub available_from: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

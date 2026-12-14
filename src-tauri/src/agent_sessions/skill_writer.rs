@@ -139,9 +139,10 @@ mod native {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     #[test]
     fn replacement_stays_in_open_directory_after_symlink_swap() {
         let root = tempfile::tempdir().unwrap();
@@ -181,6 +182,30 @@ mod tests {
     }
 
     #[test]
+    fn replacement_and_denial_stay_in_original_directory_after_swap() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("selected");
+        let original = root.path().join("original");
+        let anchored = AnchoredSkillDirectory::open(root.path(), "selected").unwrap();
+        std::fs::write(selected.join("SKILL.md"), "before").unwrap();
+        std::fs::rename(&selected, &original).unwrap();
+        std::fs::create_dir(&selected).unwrap();
+        std::fs::write(selected.join("SKILL.md"), "sentinel").unwrap();
+        anchored.replace_checked("after", || Ok(())).unwrap();
+        let error = anchored
+            .replace_checked("denied", || Err(io::ErrorKind::PermissionDenied.into()))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        for (dir, expected) in [(original, "after"), (selected, "sentinel")] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join("SKILL.md")).unwrap(),
+                expected
+            );
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
     fn failed_replacement_removes_only_its_own_temporary_file() {
         let root = tempfile::tempdir().unwrap();
         let skill = root.path().join("selected");
@@ -210,9 +235,8 @@ mod native {
     use windows::Win32::{
         Foundation::HANDLE,
         Storage::FileSystem::{
-            FileDispositionInfo, FileRenameInfo, GetFileInformationByHandle,
-            SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO,
-            FILE_RENAME_INFO,
+            FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
+            BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO, FILE_RENAME_INFO,
         },
     };
     #[repr(C)]
@@ -249,6 +273,13 @@ mod native {
             options: u32,
             ea: *mut c_void,
             ea_length: u32,
+        ) -> i32;
+        fn NtSetInformationFile(
+            handle: *mut c_void,
+            status: *mut IoStatus,
+            info: *mut c_void,
+            length: u32,
+            class: u32,
         ) -> i32;
         fn RtlNtStatusToDosError(status: i32) -> u32;
     }
@@ -424,13 +455,25 @@ mod native {
                                 ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
                                 target.len(),
                             );
-                            SetFileInformationByHandle(
-                                HANDLE(file.as_raw_handle()),
-                                FileRenameInfo,
+                            // Keep the destination relative to the authorized directory handle.
+                            const FILE_RENAME_INFORMATION: u32 = 10;
+                            let mut status = IoStatus {
+                                status: 0,
+                                information: 0,
+                            };
+                            let code = NtSetInformationFile(
+                                file.as_raw_handle(),
+                                &mut status,
                                 info.cast(),
                                 size as u32,
-                            )
-                            .map_err(io::Error::other)
+                                FILE_RENAME_INFORMATION,
+                            );
+                            if code < 0 {
+                                return Err(io::Error::from_raw_os_error(
+                                    RtlNtStatusToDosError(code) as i32,
+                                ));
+                            }
+                            Ok(())
                         }
                     });
                 if result.is_err() {

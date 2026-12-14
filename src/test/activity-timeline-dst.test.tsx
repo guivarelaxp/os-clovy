@@ -51,3 +51,20 @@ describe("Today strip hour ruler", () => {
     expect(byLabel["12:00"]).toBeCloseTo(0.5, 9);
   });
 });
+
+import { dayRange } from "../lib/activity-timeline";
+it("selects calendar weeks and months at local midnight, including DST changes", () => {
+  for (const [date, days] of [
+    [new Date(2026, 2, 8, 12), 31],
+    [new Date(2026, 10, 1, 12), 30],
+  ] as const) {
+    const month = dayRange(date, "month");
+    expect(new Date(month.from).getDate()).toBe(1);
+    expect(new Date(month.to).getTime()).toBe(new Date(2026, date.getMonth(), days + 1).getTime());
+    const week = dayRange(date, "week");
+    expect(new Date(week.from).getDay()).toBe(1);
+    expect(new Date(week.to).getTime()).toBe(
+      new Date(2026, date.getMonth(), date.getDate() + 1).getTime(),
+    );
+  }
+});

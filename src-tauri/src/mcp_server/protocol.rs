@@ -34,6 +34,14 @@ pub fn calls_activity_tool(message: &Value) -> bool {
             .is_some_and(tools::is_activity_tool)
 }
 
+// Request-local metadata comes only from authenticated transport and JSON-RPC.
+// A task may be polled on different threads, and several calls may overlap.
+type Envelope = (Option<(uuid::Uuid, u64)>, usize);
+tokio::task_local! { static READ_ENVELOPE: Envelope; }
+pub(crate) fn read_envelope() -> Envelope {
+    READ_ENVELOPE.try_with(|e| *e).unwrap_or((None, 128))
+}
+
 /// MCP error context is host-owned. Do not forward arbitrary provider error
 /// bodies or other AppError details through the relay.
 fn app_tool_error(error: &crate::domain::types::AppError) -> Value {
@@ -138,7 +146,21 @@ async fn handle_with_access(
                 None => Ok(json!({ "tools": descriptors })),
             }
         }
-        "tools/call" => call_tool(ctx, &params, external).await,
+        "tools/call" => {
+            let owner = external.map(|(scope, _)| {
+                let (id, generation, _) = scope.ownership();
+                (id, generation)
+            });
+            let overhead = result_response(id.clone(), tool_result(&Value::Null))
+                .to_string()
+                .len();
+            READ_ENVELOPE
+                .scope(
+                    (owner, overhead),
+                    Box::pin(call_tool(ctx, &params, external)),
+                )
+                .await
+        }
         "resources/list" => Ok(json!({ "resources": resources() })),
         "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
         "resources/read" => read_resource(ctx, &params, ctx.data.now).await,
@@ -178,13 +200,22 @@ async fn call_tool(
         .unwrap_or_else(|| json!({}));
     let result = match external {
         Some((scope, settings)) => {
-            tools::call_external(ctx, scope, settings, name, &arguments).await
+            Box::pin(tools::call_external(ctx, scope, settings, name, &arguments)).await
         }
-        None => tools::call(ctx, name, &arguments).await,
+        None => Box::pin(tools::call(ctx, name, &arguments)).await,
     };
     Ok(match result {
         Ok(value) => tool_result(&value),
-        Err(error) => call_tool_error(name, &error),
+        Err(mut error) => {
+            if tools::is_activity_tool(name)
+                && arguments.get("cursor").is_some()
+                && !error.message.to_lowercase().contains("restart")
+            {
+                error.message = "Activity or access changed. Restart without a cursor.".into();
+                error.details = None;
+            }
+            call_tool_error(name, &error)
+        }
     })
 }
 
@@ -301,7 +332,7 @@ fn start_of_day<Tz: TimeZone>(zone: &Tz, day: NaiveDate) -> Option<DateTime<Tz>>
 }
 
 /// The IANA name of the Mac's time zone (`TZ`, else `/etc/localtime`).
-fn local_time_zone_name() -> Option<String> {
+pub(crate) fn local_time_zone_name() -> Option<String> {
     if let Some(name) = std::env::var("TZ")
         .ok()
         .map(|tz| tz.trim_start_matches(':').to_string())
@@ -327,7 +358,7 @@ Clovy records meetings and dictations, turns them into notes, keeps memories, an
 | --- | --- |
 | "What did we decide about X in the meeting?" | `search_notes` with `query`, then `get_note` with the id |
 | "Show me the notes of that call" | `get_note` (long transcripts come in pages: `nextTranscriptOffset`) |
-| "What did I dictate yesterday?" | `list_dictations` (kept for 7 days; `query` filters) |
+| "What did I dictate yesterday?" | `list_dictations` (see retentionDays and availableFrom; `query` filters) |
 | "What do you know about me / this project?" | `list_memories` (`projectId` for a project) |
 | "What did I do this morning?" | `get_activity_timeline` with `from`/`to` |
 | "How much did I focus today?" | `get_activity_stats` |
@@ -344,7 +375,8 @@ Clovy records meetings and dictations, turns them into notes, keeps memories, an
 
 - Read `clovy://context` first: it has today's date, the time, and the time zone. Activity tools take RFC 3339 times with an offset (`2026-10-04T09:00:00-03:00`); omit `from`/`to` for today so far. `get_day_summary` and `get_day_panels` take a date (`YYYY-MM-DD`), default today; a date before the retention period answers `state: "past_retention"`.
 - Activity tools exist only while activity capture is on. Apps and sites the user excluded never appear, and nothing older than the retention period is returned.
-- Timeline sessions and gaps retain their full original bounds when they overlap [from,to). Totals count only the overlap. Active state comes from the materialized ETL, updated approximately every 30 seconds; it is not an instantaneous capture watermark.
+- Use `get_activity_report` for report, sessions, events and tags, `get_capture_health` for coverage and gaps, `get_project_history` and `get_activity_evidence` for authorized facts. Inspect `get_focus_patterns`, `get_context_switches`, `get_agent_productivity`, `get_rework_analysis` and `get_behavior_trends` for measured patterns and limitations.
+- Activity pages use `hasMore`: resend identical arguments with `cursor` set to `nextCursor` on this connection. Count first-page totals once. Restart after invalidation. Query completion is independent of capture coverage. Times count only the overlap. Active state comes from the materialized ETL, updated approximately every 30 seconds; it is not an instantaneous capture watermark.
 - Long results are capped: look at `truncated`, `hasMore`/`nextOffset`, or `nextTranscriptOffset`, and ask for a shorter period or the next page.
 - Clovy must be open with the MCP server turned on (Settings, MCP). Otherwise every tool answers with an error saying so.
 "#;

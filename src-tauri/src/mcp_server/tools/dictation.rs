@@ -82,7 +82,8 @@ impl ToolGroup for DictationTools {
             };
             let id = if name == "delete_dictation" {
                 let id = required(args, "id")?.to_string();
-                super::notes::read_dictation(&ctx.data.notes, &ctx.data.profile, &id, None).await?;
+                super::notes::read_dictation(&ctx.data.notes, &ctx.data.profile, &id, ctx.data.now)
+                    .await?;
                 Some(id)
             } else {
                 None
@@ -139,9 +140,8 @@ pub(super) async fn delete_external(
     args: &Value,
 ) -> Result<Value, AppError> {
     let id = required(args, "id")?;
-    let cutoff = crate::db::repositories::dictation_history_cutoff_timestamp();
-    let row =
-        super::notes::read_dictation(&ctx.data.notes, &ctx.data.profile, id, Some(&cutoff)).await?;
+    let (row, _) =
+        super::notes::read_dictation(&ctx.data.notes, &ctx.data.profile, id, ctx.data.now).await?;
     let text = row.get::<String, _>("text");
     let target = json!({
         "id": id,

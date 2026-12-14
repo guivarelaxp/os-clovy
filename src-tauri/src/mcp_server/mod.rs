@@ -18,6 +18,8 @@ pub mod protocol;
 #[cfg(all(test, any(unix, windows)))]
 #[path = "red_tests.rs"]
 mod red_tests;
+#[cfg(any(unix, windows))]
+pub mod report_cli;
 pub mod stdio;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -1087,6 +1087,17 @@ fn calendar_id_or_primary(calendar_id: Option<&str>) -> String {
     }
 }
 
+impl EventSummary {
+    pub(crate) fn is_planned(&self) -> bool {
+        !self.id.is_empty()
+            && self.status.as_deref() != Some("cancelled")
+            && !self
+                .attendees
+                .iter()
+                .any(|a| a.is_self && a.response_status.as_deref() == Some("declined"))
+    }
+}
+
 /// events.list. Window mode (timeMin/timeMax, singleEvents, ordered by start
 /// time) or incremental sync mode when `sync_token` is set.
 pub async fn list_events(
@@ -1858,5 +1869,53 @@ mod tests {
                 other => panic!("a definitive rejection became {other:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod precision_calendar {
+    use super::*;
+    use crate::day_intelligence::schedule::{day_bounds, NamedZone};
+    use serde_json::{json, Value};
+    fn agenda() -> Value {
+        let zone = NamedZone(chrono_tz::America::New_York);
+        let (start, end) =
+            day_bounds(&zone, chrono::NaiveDate::from_ymd_opt(2026, 3, 8).unwrap()).unwrap();
+        assert_eq!((end - start).num_hours(), 23);
+        let events:EventsListWire=serde_json::from_value(json!({"items":[
+        {"id":"1","start":{"dateTime":"2026-03-08T01:30:00-05:00"},"end":{"dateTime":"2026-03-08T03:30:00-04:00"},"summary":"Design","description":"private","location":"private"},
+        {"id":"2","start":{"dateTime":"2026-03-08T03:00:00-04:00"},"end":{"dateTime":"2026-03-08T04:00:00-04:00"}},
+        {"id":"3","start":{"date":"2026-03-08"},"end":{"date":"2026-03-09"},"status":"cancelled"}
+    ]})).unwrap();
+        let rows = events
+            .items
+            .into_iter()
+            .map(event_summary_from_wire)
+            .collect::<Vec<_>>();
+        use crate::day_intelligence::sources::{google_plan, Agenda, CalendarState};
+        let mut report = crate::activity::timeline::stats::ActivityReport::default();
+        report.coverage.failure_ms = 5400000;
+        json!(Agenda::compare(
+            CalendarState::Ready,
+            google_plan(rows, &zone),
+            &report,
+            start,
+            end
+        ))
+    }
+    #[test]
+    fn dst_and_conflict_use_union_and_drop_cancelled() {
+        let v = agenda();
+        assert_eq!(v["plannedMs"], 5400000);
+        assert_eq!(v["events"].as_array().unwrap().len(), 2);
+        assert_eq!(v["events"][0]["conflict"], true);
+        assert!(!v.to_string().contains("private"));
+    }
+    #[test]
+    fn failed_capture_cannot_confirm_attendance() {
+        let v = agenda();
+        assert_eq!(v["events"][0]["partial"], true);
+        assert_eq!(v["events"][0]["observedMs"], 0);
+        assert_eq!(v["events"][0]["confirmed"], false);
     }
 }

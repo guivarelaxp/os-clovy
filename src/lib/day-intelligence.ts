@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ActivityCategory, ActivityTimelineAvailability } from "./activity-timeline";
+import type {
+  ActivityReport,
+  Attribution,
+  ActivityCategory,
+  ActivityTimelineAvailability,
+} from "./activity-timeline";
 
 /** Reports, workstreams, or a summary changed, or a run started or ended. */
 export const DAY_INTELLIGENCE_EVENT = "clovy://day-intelligence";
@@ -14,6 +19,7 @@ export type EmbedderStatus = "absent" | "downloading" | "ready" | "failed";
 export type ActivityPeriodDto = { startedAt: string; endedAt: string };
 
 export type HourActivityDto = {
+  origin?: "legacy" | "observed" | "estimated" | "unassigned";
   description: string;
   minutes: number;
   seconds?: number | null;
@@ -73,6 +79,8 @@ export type DaySummaryDto = {
 };
 
 export type DayPanelsDto = {
+  dictationCount?: number;
+  measurement?: DayMeasurement;
   focusedMs: number;
   idleMs: number;
   awayMs: number;
@@ -180,4 +188,142 @@ export function onTodayOpenRequest(callback: (day: string) => void): () => void 
   };
   window.addEventListener(TODAY_OPEN_REQUEST, handler);
   return () => window.removeEventListener(TODAY_OPEN_REQUEST, handler);
+}
+
+export type ReportPeriod = "day" | "week" | "month" | "year";
+export type Goal = {
+  tag: string;
+  role: "focus" | "neutral" | "distraction";
+  minimum: number | null;
+  maximum: number | null;
+};
+export type DayMeasurement = Pick<
+  ActivityReport,
+  "version" | "revision" | "coverage" | "foregroundMs" | "interactionMs" | "unclassifiedMs"
+> & {
+  originExpired?: boolean;
+  stale: boolean;
+  observedMs: number;
+  estimableMs: number;
+  unassignedMs: number;
+};
+type Span = { startMs: number; endMs: number };
+type Totals = {
+  focusMs: number;
+  appSwitches: number;
+  objectiveSwitches: number;
+  returns: number;
+  interruptions: number;
+};
+type ComparisonWindow = Span & { measurement: DayMeasurement; focusMs: number };
+export type ProjectResult = {
+  name: string;
+  humanMs: number;
+  executionMs: number | null;
+  waitingMs: number | null;
+  origins: Attribution["origin"][];
+  sources: string[];
+  failed: number;
+  attempts: number;
+  interventions: number;
+  completed: number;
+  delivered: number;
+  blocked: number;
+  reopened: number;
+};
+export type ReviewSample = Span & {
+  reference: string;
+  sessionId: number;
+  objective: string | null;
+  origin: Attribution["origin"];
+  decision: "pending" | "correct" | "incorrect" | "abstained";
+  corrected: boolean;
+  revision: number;
+};
+type Certainty = "observed" | "estimated" | "confirmed" | "unavailable";
+export type ProjectHistory = {
+  project: string;
+  name: string | null;
+  humanMs: number;
+  executionMs: number | null;
+  delivery: Certainty;
+  facts: (Span & {
+    reference: string;
+    kind:
+      | "objective"
+      | "started"
+      | "execution"
+      | "completed"
+      | "reopened"
+      | "blocked"
+      | "waiting"
+      | "human"
+      | "decision"
+      | "failed"
+      | "delivered";
+    certainty: Certainty;
+    originExpired: boolean;
+  })[];
+};
+export type DayInsights = {
+  monthly?: DayMeasurement | null;
+  history?: ProjectHistory[];
+  measurement: DayMeasurement;
+  trends: Totals & {
+    available: boolean;
+    longestMs: number;
+    interruptionMs: number;
+    tags: string[];
+    goals: (Goal & { actualMs: number; met: boolean | null })[];
+    hours: (Span & Totals & { coveredMs: number })[];
+    blocks: (Span & {
+      durationMs: number;
+      objective: string;
+      interruptionMs: number;
+      origins: Attribution["origin"][];
+    })[];
+  };
+  comparison: { previous: ComparisonWindow; current: ComparisonWindow; unequal: boolean };
+  projects: ProjectResult[];
+  unavailable: string[];
+  calibration: {
+    correct: number;
+    evaluated: number;
+    abstained: number;
+    pending: number;
+    corrected: number;
+    unclassified: number;
+    paired: number;
+    pairedCorrect: number;
+    previousCorrect: number;
+    samples: ReviewSample[];
+  };
+};
+export type ReportUpdate =
+  | { action: "save"; goal: Goal }
+  | { action: "remove"; tag: string }
+  | { action: "review"; reference: string; expected: string | null; revision: number };
+export type CalendarChoice =
+  | { source: "local" | "disconnect" | "accounts" }
+  | { source: "google"; account: string };
+export type DayCalendar = {
+  state: "ready" | "denied" | "unavailable" | "disconnected" | "revoked" | "error";
+  accounts: string[];
+  plannedMs: number;
+  observedMs: number;
+  events: (Span & {
+    reference: string;
+    title: string | null;
+    partial: boolean;
+    observedMs: number;
+    meetingMs: number;
+    conflict: boolean;
+    confirmed: boolean;
+  })[];
+};
+export function loadDayInsights(day: string, period: ReportPeriod, update?: ReportUpdate) {
+  return invoke<DayInsights>("day_activity_report", { request: { day, period, update } });
+}
+export function compareCalendar(day: string, calendar: CalendarChoice) {
+  return invoke<DayCalendar>("day_activity_report", { request: { day, calendar } });
 }

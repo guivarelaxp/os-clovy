@@ -2297,6 +2297,9 @@ mod native {
         }
         Ok(Entry {
             name: name.to_owned(),
+            #[cfg(target_os = "macos")]
+            id: [stat.st_dev as u64, stat.st_ino],
+            #[cfg(not(target_os = "macos"))]
             id: [stat.st_dev as u64, stat.st_ino as u64],
             directory: stat.st_mode & libc::S_IFMT == libc::S_IFDIR,
             link: stat.st_mode & libc::S_IFMT == libc::S_IFLNK,
@@ -2534,6 +2537,13 @@ mod native {
             ea: *mut c_void,
             ea_length: u32,
         ) -> i32;
+        fn NtSetInformationFile(
+            handle: *mut c_void,
+            status: *mut IoStatus,
+            info: *mut c_void,
+            length: u32,
+            class: u32,
+        ) -> i32;
         fn NtFlushBuffersFileEx(
             file: *mut c_void,
             flags: u32,
@@ -2558,7 +2568,6 @@ mod native {
             info: *const c_void,
             size: u32,
         ) -> i32;
-        fn ReOpenFile(handle: *mut c_void, access: u32, share: u32, flags: u32) -> *mut c_void;
     }
     fn nt_error(code: i32) -> io::Error {
         io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(code) } as i32)
@@ -2607,7 +2616,25 @@ mod native {
         reparse: bool,
         share: u32,
     ) -> io::Result<File> {
-        let mut wide = component(name)?;
+        open_relative(
+            parent,
+            component(name)?,
+            directory,
+            create,
+            access,
+            reparse,
+            share,
+        )
+    }
+    fn open_relative(
+        parent: &File,
+        mut wide: Vec<u16>,
+        directory: Option<bool>,
+        create: bool,
+        access: u32,
+        reparse: bool,
+        share: u32,
+    ) -> io::Result<File> {
         let length = u16::try_from(wide.len() * 2).map_err(io::Error::other)?;
         let mut name = UnicodeString {
             length,
@@ -2665,12 +2692,9 @@ mod native {
         reopen_shared(file, access, 7)
     }
     fn reopen_shared(file: &File, access: u32, share: u32) -> io::Result<File> {
-        let handle =
-            unsafe { ReOpenFile(file.as_raw_handle(), access, share, 0x02000000 | 0x00200000) };
-        if handle as isize == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        let next = unsafe { File::from_raw_handle(handle) };
+        // An empty relative NT name reopens the retained directory itself.
+        // Keep the requested share mask and never resolve its path again.
+        let next = open_relative(file, Vec::new(), Some(true), false, access, false, share)?;
         if identity(file)? != identity(&next)? || info(&next)?.attributes & 0x400 != 0 {
             return Err(invalid());
         }
@@ -2916,9 +2940,21 @@ mod native {
                 ptr::addr_of_mut!((*data).name).cast::<u16>(),
                 name.len(),
             );
-            if SetFileInformationByHandle(source.as_raw_handle(), 3, data.cast(), size as u32) == 0
-            {
-                return Err(io::Error::last_os_error());
+            // FileRenameInformation accepts a relative name anchored to RootDirectory.
+            const FILE_RENAME_INFORMATION: u32 = 10;
+            let mut status = IoStatus {
+                status: 0,
+                information: 0,
+            };
+            let code = NtSetInformationFile(
+                source.as_raw_handle(),
+                &mut status,
+                data.cast(),
+                size as u32,
+                FILE_RENAME_INFORMATION,
+            );
+            if code < 0 {
+                return Err(nt_error(code));
             }
         }
         same(target, to, file)

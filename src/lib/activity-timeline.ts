@@ -20,7 +20,8 @@ export type ActivityCategory =
   | "planning"
   | "deploymentDevops"
   | "research"
-  | "idlePersonal";
+  | "idlePersonal"
+  | "unknown";
 
 export type TimelineSessionDto = {
   id: number;
@@ -37,7 +38,16 @@ export type TimelineSessionDto = {
   windowTitle: string | null;
 };
 
-export type TimelineGapKind = "idle" | "sleep" | "paused";
+export type TimelineGapKind =
+  | "idle"
+  | "sleep"
+  | "paused"
+  | "unknown"
+  | "locked"
+  | "permissions"
+  | "error"
+  | "excluded"
+  | "off";
 export type TimelinePauseReason = "manual" | "workHours" | "lowDisk" | "protectedVideo";
 
 export type TimelineGapDto = {
@@ -60,7 +70,55 @@ export type TimelineStatsDto = {
   categories: { category: ActivityCategory; durationMs: number }[];
 };
 
+export type ActivityPeriod = "day" | "week" | "month";
+export type ParallelInterval = {
+  startMs: number;
+  endMs: number;
+  appName: string;
+  signal: "visibility" | "output" | "microphone" | "meeting" | "agent";
+  state: "active" | "inactive" | "visible" | "hidden" | "unavailable";
+};
+export type ActivityReport = TimelineStatsDto & {
+  originExpired?: boolean;
+  objectives?: Objectives | null;
+  version: number;
+  revision: number;
+  foregroundMs: number;
+  interactionMs: number;
+  estimatedFocusMs: number;
+  readingMs: number;
+  supervisionMs: number;
+  meetingMs: number;
+  agentMs: number | null;
+  unclassifiedMs: number;
+  parallel: ParallelInterval[];
+  documents: Record<number, string>;
+  coverage: {
+    fromMs: number;
+    toMs: number;
+    eligibleMs: number;
+    excludedMs: number;
+    pausedMs: number;
+    failureMs: number;
+    unknownMs: number;
+    expiredMs: number;
+    basicMs: number;
+    contextualMs: number;
+    contentMs: number;
+    importedMs: number;
+    importedOnlyMs: number;
+    basic: number | null;
+    contextual: number | null;
+    content: number | null;
+    combined: number | null;
+    reason: "noEligibleTime" | "expired" | null;
+    recordedDays: number;
+    partialDays: number;
+  };
+};
+
 export type ActivityTimelineDto = {
+  report?: ActivityReport | null;
   availability: ActivityTimelineAvailability;
   message: string | null;
   captureEnabled: boolean;
@@ -122,9 +180,11 @@ export async function activityTimelineSearch(request: {
   });
 }
 
-export async function onActivityTimelineUpdated(callback: () => void): Promise<UnlistenFn> {
-  return listen(ACTIVITY_TIMELINE_EVENT, () => {
-    callback();
+export async function onActivityTimelineUpdated(
+  callback: (privacy: boolean) => void,
+): Promise<UnlistenFn> {
+  return listen<{ privacy?: boolean }>(ACTIVITY_TIMELINE_EVENT, (event) => {
+    callback(event?.payload?.privacy === true);
   });
 }
 
@@ -148,11 +208,101 @@ export function activityAppIcon(bundleId: string): Promise<string | null> {
  * Computes local day bounds (midnight to next local midnight) as ISO strings.
  * DST-safe via local Date constructor.
  */
-export function dayRange(date: Date): { from: string; to: string } {
+export function dayRange(date: Date, period: ActivityPeriod = "day"): { from: string; to: string } {
   const start = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0);
-  const end = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 0, 0, 0, 0);
+  if (period === "week") start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  if (period === "month") start.setDate(1);
+  const end =
+    period === "month"
+      ? new Date(start.getFullYear(), start.getMonth() + 1, 1)
+      : new Date(
+          start.getFullYear(),
+          start.getMonth(),
+          start.getDate() + (period === "week" ? 7 : 1),
+        );
   return {
     from: start.toISOString(),
     to: end.toISOString(),
   };
+}
+
+export type Attribution = {
+  objective: string | null;
+  tags: string[];
+  origin: "correction" | "intent" | "rule" | "link" | "root" | "local" | "suggestion" | "unknown";
+  confidence: "verified" | "estimated" | "unknown";
+  pending: boolean;
+  references: string[];
+};
+export type ObjectivePiece = {
+  interruption?: boolean;
+  sessionId: number;
+  startMs: number;
+  endMs: number;
+  attribution: Attribution;
+};
+export type Objectives = {
+  version: number;
+  revision: number;
+  pieces: ObjectivePiece[];
+  blocks: {
+    objective: string;
+    startMs: number;
+    endMs: number;
+    durationMs: number;
+    interruptionMs: number;
+    estimated: boolean;
+  }[];
+  appSwitches: number;
+  objectiveSwitches: number;
+  attributedMs: number;
+  stale: boolean;
+  canUndo: boolean;
+  unavailable: ("zeron" | "aside" | "github" | "linear" | "telegram" | "codingAgent")[];
+  roots: { id: number; name: string }[];
+  intent?: {
+    label: string;
+    startedAt: number;
+    deadline: number | null;
+    endedAt: number | null;
+    reminder: boolean;
+    reason: "manual" | "scheduled" | "absence" | "sleep" | null;
+  } | null;
+};
+export type ActivityEdit = {
+  kind: "correction" | "split" | "merge" | "rule";
+  fromMs: number;
+  toMs: number;
+  splitMs?: number;
+  objective: string;
+  tags: string[];
+  field: "app" | "title" | "path" | "url";
+  pattern: string;
+  priority: number;
+  future: boolean;
+};
+export type EditPreview = {
+  token: string;
+  records: number[];
+  changed: number[];
+  conflicts: number[];
+  deltaMs: number;
+  fromMs: number;
+  toMs: number;
+};
+export type ActivityChange =
+  | { action: "erase"; fromMs: number; toMs: number }
+  | { action: "preview" | "apply"; edit: ActivityEdit; token?: string }
+  | { action: "undo" | "end" | "recover" | "allowFolder" }
+  | { action: "forgetFolder"; folderId: number }
+  | {
+      action: "start";
+      label: string;
+      minutes?: number;
+      absentMinutes?: number;
+      sleepMinutes?: number;
+    };
+
+export function editActivity(revision: number, change: ActivityChange) {
+  return invoke<EditPreview | null>("activity_edit", { request: { revision, ...change } });
 }

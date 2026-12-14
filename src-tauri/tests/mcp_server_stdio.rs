@@ -288,9 +288,16 @@ async fn mcp_server_binary_answers_a_stdio_client_from_the_active_profile() {
     let dir = channel::channel_dir(root.path());
     let notes = notes_pool().await;
     let store = activity_store(root.path()).await;
-    let listener = channel::Listener::start(&dir, handler(notes.clone(), store.clone()))
-        .await
-        .unwrap();
+    let answer = handler(notes, store);
+    let (started, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let serve: channel::Handler = Arc::new(move |message| {
+        if message["params"]["arguments"]["query"] == "shutdown probe" {
+            started.send(message["id"].clone()).unwrap();
+            return Box::pin(std::future::pending());
+        }
+        answer(message)
+    });
+    let listener = channel::Listener::start(&dir, serve.clone()).await.unwrap();
     let mut client = Client::spawn(&dir).await;
 
     let listed = client.request("tools/list", json!({})).await;
@@ -384,18 +391,39 @@ async fn mcp_server_binary_answers_a_stdio_client_from_the_active_profile() {
         .as_str()
         .is_some_and(|zone| !zone.is_empty()));
 
-    // Turned off in Settings: the same client process gets the reason, and
-    // answers again once the server is back on.
-    listener.stop_and_wait().await;
+    // Stopping the listener does not join the child's reader. Leave a call
+    // pending so its lost receipt proves the relay has processed EOF.
+    let (interrupted, id) = tokio::join!(
+        client.request(
+            "tools/call",
+            json!({"name": "search_notes", "arguments": {"query": "shutdown probe"}}),
+        ),
+        async {
+            let id = tokio::time::timeout(StdDuration::from_secs(10), calls.recv())
+                .await
+                .expect("shutdown probe reached the server")
+                .unwrap();
+            listener.stop_and_wait().await;
+            id
+        }
+    );
+    let error = &interrupted["result"]["structuredContent"]["error"];
+    assert_eq!(interrupted["id"], id);
+    assert_eq!(interrupted["result"]["isError"], true);
+    assert_eq!(error["code"], "mcp_delivery_unknown");
+    assert_eq!(
+        error["details"],
+        json!({"delivery":"unknown","effect":"unknown","retrySafe":false,"callId":id})
+    );
+
+    // Only a new request after EOF can assert the plain server-off reason.
     assert_eq!(
         client
             .call("search_notes", json!({ "query": "zephyr" }))
             .await,
         Err(stdio::OFF_MESSAGE.to_string())
     );
-    let listener = channel::Listener::start(&dir, handler(notes, store))
-        .await
-        .unwrap();
+    let listener = channel::Listener::start(&dir, serve).await.unwrap();
     assert!(client
         .call("search_notes", json!({ "query": "zephyr" }))
         .await
@@ -403,6 +431,7 @@ async fn mcp_server_binary_answers_a_stdio_client_from_the_active_profile() {
 
     client.close().await;
     listener.stop_and_wait().await;
+    assert!(calls.try_recv().is_err(), "shutdown probe was replayed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1265,3 +1294,6 @@ async fn mcp_external_gateway_uses_an_approved_http_call_without_a_turn() {
     fixture.listener.stop_and_wait().await;
     endpoint.abort();
 }
+
+#[path = "support/report_cli.rs"]
+mod report_cli;

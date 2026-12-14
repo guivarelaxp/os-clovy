@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { TraceExchange } from "./TraceExchange";
+import { ActivityRetention } from "./RetentionSettings";
+import { CaptureHealth, useCaptureStatus } from "../activity-timeline/CaptureHealth";
+import { useState } from "react";
 import { IconCircleCheck } from "central-icons/IconCircleCheck";
 import { IconCircleQuestionmark } from "central-icons/IconCircleQuestionmark";
 import { IconExclamationCircle } from "central-icons/IconExclamationCircle";
@@ -8,19 +11,19 @@ import {
   activityDebugExport,
   activityRecreateDatabase,
   activityRequestPermission,
+  activityRetryCapture,
   activitySaveSettings,
   activitySetPaused,
-  activityStatus,
+  DEFAULT_CAPTURE_FIELDS,
   normalizeDomain,
-  onActivityState,
+  type CaptureFields,
   type ActivityDebugExportDto,
   type ActivityPermissionState,
   type ActivitySettingsDto,
-  type ActivityStatusDto,
 } from "../../lib/activity-capture";
 import { openPrivacySettings } from "../../lib/tauri";
 import { isMacLikePlatform } from "../../lib/platform";
-import { formatDate, type MessageKey, useT } from "../../i18n";
+import { type MessageKey, useT } from "../../i18n";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Switch } from "../ui/Switch";
 import { DaySummarySettingsSection } from "./DaySummarySettingsSection";
@@ -31,7 +34,8 @@ const ISO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
 export function ActivitySettingsSection() {
   const t = useT();
-  const [status, setStatus] = useState<ActivityStatusDto | null>(null);
+  const { status, setStatus, failed } = useCaptureStatus();
+  const [saveError, setSaveError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [keyMissingConfirmOpen, setKeyMissingConfirmOpen] = useState(false);
   const [newAppName, setNewAppName] = useState("");
@@ -39,33 +43,7 @@ export function ActivitySettingsSection() {
   const [debugResult, setDebugResult] = useState<ActivityDebugExportDto | null>(null);
   const [debugExporting, setDebugExporting] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    let unlisten: (() => void) | undefined;
-    void activityStatus()
-      .then(setStatus)
-      .catch(() => {});
-
-    void onActivityState((next) => {
-      setStatus(next);
-    }).then((cleanup) => {
-      if (active) unlisten = cleanup;
-      else cleanup();
-    });
-
-    const handleFocus = () => {
-      void activityStatus()
-        .then(setStatus)
-        .catch(() => {});
-    };
-    window.addEventListener("focus", handleFocus);
-
-    return () => {
-      active = false;
-      unlisten?.();
-      window.removeEventListener("focus", handleFocus);
-    };
-  }, []);
+  if (failed) return <p role="alert">{t("activity.health.unknown")}</p>;
   if (!status?.supported) {
     return null;
   }
@@ -74,9 +52,12 @@ export function ActivitySettingsSection() {
 
   async function saveSettings(nextSettings: ActivitySettingsDto) {
     setSaving(true);
+    setSaveError(false);
     try {
       const updated = await activitySaveSettings(nextSettings);
       setStatus(updated);
+    } catch {
+      setSaveError(true);
     } finally {
       setSaving(false);
     }
@@ -90,7 +71,9 @@ export function ActivitySettingsSection() {
   // hours, low disk, protected video) keep the button as "Pause capture", which
   // adds a manual pause on top, matching the menu bar.
   function handleTogglePaused() {
-    void activitySetPaused(!status?.manualPause).then(setStatus);
+    void activitySetPaused(!status?.manualPause)
+      .then(setStatus)
+      .catch(() => setSaveError(true));
   }
 
   function handleRequestPermission(
@@ -174,53 +157,11 @@ export function ActivitySettingsSection() {
   const needsPermissions = state.kind === "needsPermissions";
   const missingRequiredList = needsPermissions ? state.missing : [];
 
-  let statusText = "";
-  if (state.kind === "active") {
-    statusText = t("activity.status.active");
-  } else if (state.kind === "off") {
-    statusText = t("activity.status.off");
-  } else if (state.kind === "paused") {
-    switch (state.reason) {
-      case "workHours":
-        statusText = t("activity.status.pausedWorkHours");
-        break;
-      case "lowDisk":
-        statusText = t("activity.status.pausedLowDisk");
-        break;
-      case "protectedVideo":
-        statusText = t("activity.status.pausedProtectedVideo");
-        break;
-      default:
-        statusText = t("activity.status.pausedManual");
-        break;
-    }
-  } else if (state.kind === "needsPermissions") {
-    const missingNames = state.missing
-      .map((m) =>
-        m === "accessibility"
-          ? t("activity.permissions.accessibility.title")
-          : t("activity.permissions.screenRecording.title"),
-      )
-      .join(", ");
-    statusText = t("activity.status.needsPermissions", { missing: missingNames });
-  } else if (state.kind === "keyMissing") {
-    statusText = t("activity.status.keyMissing");
-  } else if (state.kind === "error") {
-    statusText = t("activity.status.error", { message: state.message });
-  }
-
-  let formattedLastFrame: string | null = null;
-  if (status.lastFrameAt) {
-    try {
-      const d = new Date(status.lastFrameAt);
-      formattedLastFrame = !Number.isNaN(d.getTime())
-        ? formatDate(d, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-        : status.lastFrameAt;
-    } catch {
-      formattedLastFrame = status.lastFrameAt;
-    }
-  }
-
+  const level = settings.captureLevel ?? "intelligent";
+  const fields = settings.captureFields ?? DEFAULT_CAPTURE_FIELDS;
+  const levels = ["basic", "contextual", "intelligent"] as const;
+  const choices: (keyof CaptureFields)[] = ["title", "url", "document"];
+  if (level === "intelligent") choices.push("text", "ocr", "clipboard");
   return (
     <>
       <section className="settings-group" aria-labelledby="activity-heading">
@@ -249,24 +190,116 @@ export function ActivitySettingsSection() {
 
             <div className="settings-row">
               <div className="settings-row-info">
-                <p className="settings-status" role="status">
-                  {statusText}
-                  {formattedLastFrame
-                    ? ` • ${t("activity.status.lastFrameAt", { time: formattedLastFrame })}`
-                    : null}
-                </p>
+                <CaptureHealth status={status} detail />
+                {saveError ? <p role="alert">{t("activity.health.failed")}</p> : null}
               </div>
-              <div className="settings-row-control">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={!settings.enabled || saving}
-                  onClick={handleTogglePaused}
-                >
-                  {isPaused ? t("activity.controls.resume") : t("activity.controls.pause")}
-                </button>
+              <div className="settings-row-control capture-actions">
+                {state.kind === "keyMissing" || state.kind === "error" ? (
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      void activityRetryCapture()
+                        .then(setStatus)
+                        .catch(() => setSaveError(true))
+                    }
+                  >
+                    {t("activity.health.retry")}
+                  </button>
+                ) : null}
+                {!isPaused && settings.enabled ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={saving}
+                    onClick={() =>
+                      void activitySetPaused(true, 15)
+                        .then(setStatus)
+                        .catch(() => setSaveError(true))
+                    }
+                  >
+                    {t("activity.health.pause")}
+                  </button>
+                ) : null}
+                {settings.enabled ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={saving}
+                    onClick={handleTogglePaused}
+                  >
+                    {isPaused ? t("activity.controls.resume") : t("activity.controls.pause")}
+                  </button>
+                ) : null}
               </div>
             </div>
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <h3 className="settings-row-title">{t("activity.health.choose")}</h3>
+                <p className="settings-row-description">{t(`activity.health.${level}Hint`)}</p>
+              </div>
+              <div className="settings-row-control">
+                <fieldset
+                  className="timeline-section-tabs"
+                  aria-label={t("activity.health.choose")}
+                  disabled={saving}
+                >
+                  {levels.map((captureLevel) => (
+                    <button
+                      key={captureLevel}
+                      type="button"
+                      className="timeline-section-tab"
+                      aria-pressed={level === captureLevel}
+                      data-active={level === captureLevel || undefined}
+                      onClick={() => void saveSettings({ ...settings, captureLevel })}
+                    >
+                      {t(`activity.health.${captureLevel}`)}
+                    </button>
+                  ))}
+                </fieldset>
+              </div>
+            </div>
+            {isMacLikePlatform() ? (
+              <div className="settings-row">
+                <div className="settings-row-info">
+                  <h3 className="settings-row-title">{t("activity.health.allow")}</h3>
+                  <p className="settings-row-description">{t("activity.health.allowHint")}</p>
+                </div>
+                <div className="settings-row-control">
+                  <Switch
+                    aria-label={t("activity.health.allow")}
+                    checked={settings.allowContinuity ?? false}
+                    disabled={saving}
+                    onCheckedChange={(allowContinuity) =>
+                      void saveSettings({ ...settings, allowContinuity })
+                    }
+                  />
+                </div>
+              </div>
+            ) : null}
+            {level !== "basic" ? (
+              <details className="capture-fields">
+                <summary className="settings-row-title">{t("activity.health.fields")}</summary>
+                {choices.map((field) => (
+                  <div key={field} className="settings-row">
+                    <span className="settings-row-title">{t(`activity.health.${field}`)}</span>
+                    <Switch
+                      aria-label={t(`activity.health.${field}`)}
+                      checked={fields[field]}
+                      disabled={saving || (field === "ocr" && !fields.text)}
+                      onCheckedChange={(value) =>
+                        void saveSettings({
+                          ...settings,
+                          captureFields: { ...fields, [field]: value },
+                        })
+                      }
+                    />
+                  </div>
+                ))}
+              </details>
+            ) : null}
           </div>
         </div>
       </section>
@@ -591,41 +624,12 @@ export function ActivitySettingsSection() {
         onSave={(next) => void saveSettings(next)}
       />
 
-      <section className="settings-group" aria-labelledby="activity-retention-heading">
-        <h2 id="activity-retention-heading" className="settings-group-heading">
-          {t("activity.retention.title")}
-        </h2>
-        <div className="settings-card">
-          <div className="settings-rows">
-            <div className="settings-row">
-              <div className="settings-row-info">
-                <h3 className="settings-row-title">{t("activity.retention.days")}</h3>
-                <p className="settings-row-description">
-                  {t("activity.retention.daysDescription")}
-                </p>
-              </div>
-              <div className="settings-row-control">
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  className="dialog-input"
-                  style={{ width: "90px" }}
-                  value={settings.retentionDays}
-                  aria-label={t("activity.retention.days")}
-                  disabled={saving}
-                  onChange={(e) => {
-                    const parsed = parseInt(e.target.value, 10);
-                    if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 365) {
-                      void saveSettings({ ...settings, retentionDays: parsed });
-                    }
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+      <TraceExchange
+        key={JSON.stringify([settings, status.manualPause])}
+        enabled={settings.enabled && !status.manualPause}
+      />
+
+      <ActivityRetention settings={settings} saving={saving} saved={setStatus} />
 
       <section className="settings-group" aria-labelledby="activity-options-heading">
         <h2 id="activity-options-heading" className="settings-group-heading">
@@ -633,6 +637,49 @@ export function ActivitySettingsSection() {
         </h2>
         <div className="settings-card">
           <div className="settings-rows">
+            {(["windowVisibility", "audioActivity"] as const).map((field) => (
+              <div className="settings-row" key={field}>
+                <div className="settings-row-info">
+                  <h3 className="settings-row-title">{t(`activity.report.${field}`)}</h3>
+                  <p className="settings-row-description">{t(`activity.report.${field}Hint`)}</p>
+                </div>
+                <div className="settings-row-control">
+                  <Switch
+                    checked={settings[field] ?? false}
+                    disabled={saving}
+                    aria-label={t(`activity.report.${field}`)}
+                    onCheckedChange={(checked) =>
+                      void saveSettings({ ...settings, [field]: checked })
+                    }
+                  />
+                </div>
+              </div>
+            ))}
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <h3 className="settings-row-title">{t("activity.report.inactivity")}</h3>
+                <p className="settings-row-description">{t("activity.report.inactivityHint")}</p>
+              </div>
+              <div className="settings-row-control">
+                <input
+                  type="number"
+                  className="dialog-input"
+                  min={1}
+                  max={60}
+                  disabled={saving}
+                  key={settings.inactivityMinutes}
+                  defaultValue={settings.inactivityMinutes ?? 5}
+                  aria-label={t("activity.report.inactivity")}
+                  onBlur={(event) => {
+                    const minutes = event.currentTarget.valueAsNumber;
+                    if (Number.isInteger(minutes) && minutes >= 1 && minutes <= 60) {
+                      if (minutes !== (settings.inactivityMinutes ?? 5))
+                        void saveSettings({ ...settings, inactivityMinutes: minutes });
+                    } else event.currentTarget.value = String(settings.inactivityMinutes ?? 5);
+                  }}
+                />
+              </div>
+            </div>
             <div className="settings-row">
               <div className="settings-row-info">
                 <h3 className="settings-row-title">{t("activity.options.secondaryMonitors")}</h3>

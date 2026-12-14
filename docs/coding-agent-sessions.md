@@ -215,6 +215,50 @@ Appended after the timeline's migration 2 in the activity catalog
 
 Get the store from `ActivityState::shared()` → `ActivityShared::store()`.
 
+## Links to activity objectives
+
+With document capture enabled and a folder explicitly authorized, the
+activity timeline reads `enabled_coding_agent_blocks_between` for the
+selected period. A conversation must have a stable session ID, an
+overlapping interval and a working directory equal to the marked root of
+the observed document. The activity projection uses the source and ID as
+an opaque reference. It imports no transcript text. Disabling that coding
+source, revoking the folder or hiding the document field removes the link
+on replay. The root can still stand on its own if it remains authorized.
+A contextual link contributes no independent agent execution time.
+
+The optional adapters in `activity/sources/` use an internal
+`SourceEvent(source, externalRef, projectRef, runRef, kind, at, scope)`.
+External and run references are namespaced by profile and source.
+An explicit project binding can join several sources within the same
+profile. Reconciliation orders events, drops duplicates, requires a
+preceding result for a reopen, and filters expired grants before
+attribution. A matching local session ID and timestamp are also required.
+There is no renderer endpoint for injecting source events.
+
+Only synthetic bindings exercise the following adapters. Their live feeds
+are unavailable in Objectives. The existing connectors retain their own
+separate settings and behavior.
+
+- The Zeron metadata and transcript tool schemas do not establish a
+  permission-scoped mapping from an observed window to a conversation,
+  task and run lifecycle. No Aside page identity has been verified against
+  a real producer. The fixtures exercise conversation and page identities,
+  runs, wait, command references, approval, result and reopen. There is no
+  transcript polling, browser history inspection or private database access.
+- The GitHub repository and pull request DTOs and Linear issue DTO are
+  mapped only with an explicit project binding. No live subscription or
+  account link supplies that binding here. A merged pull request or a
+  closed issue conveys no client approval.
+- Telegram requires its own source grant and exactly one stable conversation
+  reference. The adapter accepts no message body. No live grant or feed
+  is configured.
+
+Offline or ambiguous sources supply no evidence. Local capture and rules
+remain available. The tests under `activity/sources/tests.rs` and
+`activity/timeline/red_tests.rs` use synthetic DTOs and an isolated store
+to exercise revocation, separate profiles and local fallback.
+
 ## Settings, commands, event
 
 `activity-settings.json` gains `codingAgents`: `{ claudeCode, codex,

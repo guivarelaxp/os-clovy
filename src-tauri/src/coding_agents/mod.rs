@@ -202,7 +202,7 @@ pub async fn coding_agents_blocks(
     request: CodingAgentBlocksRequest,
 ) -> Result<Vec<CodingAgentBlock>, AppError> {
     match state.runtime.as_ref() {
-        Some(runtime) => blocks_of_enabled_sources(&runtime.activity, &request).await,
+        Some(runtime) => blocks_of_enabled_sources(&runtime.activity, &request, Utc::now()).await,
         None => Ok(Vec::new()),
     }
 }
@@ -210,18 +210,32 @@ pub async fn coding_agents_blocks(
 async fn blocks_of_enabled_sources(
     activity: &ActivityShared,
     request: &CodingAgentBlocksRequest,
+    now: chrono::DateTime<Utc>,
 ) -> Result<Vec<CodingAgentBlock>, AppError> {
     let Some(store) = activity.store() else {
         return Ok(Vec::new());
     };
-    store
+    let settings = activity.settings();
+    let floor = settings.detail_floor(now);
+    let revision = store
+        .data_revision()
+        .await
+        .map_err(|e| AppError::new("coding_agents_read_failed", e.to_string()))?;
+    let mut blocks = store
         .enabled_coding_agent_blocks_between(
-            &activity.settings().coding_agents,
-            request.from,
+            &settings.coding_agents,
+            request.from.max(floor),
             request.to,
         )
         .await
-        .map_err(|error| AppError::new("coding_agents_read_failed", error.to_string()))
+        .map_err(|e| AppError::new("coding_agents_read_failed", e.to_string()))?;
+    if settings != activity.settings() || store.data_revision().await.ok() != Some(revision) {
+        return Ok(vec![]);
+    }
+    blocks.retain(|b| {
+        crate::activity::store::parse_time(&b.started_at).is_some_and(|at| at >= floor)
+    });
+    Ok(blocks)
 }
 
 /// Runs a scan now (after the sources were changed in settings).
@@ -329,8 +343,7 @@ async fn run(
         // database is open, also with every source turned off.
         if let Some(store) = activity.store() {
             if !last_prune.is_some_and(|at| at.elapsed() < PRUNE_EVERY) {
-                let before =
-                    Utc::now() - chrono::Duration::days(i64::from(settings.retention_days));
+                let before = settings.detail_floor(Utc::now());
                 if let Err(error) = store.prune_coding_agent_blocks(before).await {
                     tracing::warn!(%error, "coding agents: retention failed");
                 }
@@ -427,9 +440,10 @@ mod tests {
             from: start - chrono::Duration::hours(1),
             to: start + chrono::Duration::hours(1),
         };
-        let blocks = blocks_of_enabled_sources(&activity, &request)
-            .await
-            .unwrap();
+        let blocks =
+            blocks_of_enabled_sources(&activity, &request, start + chrono::Duration::hours(1))
+                .await
+                .unwrap();
         let sources: Vec<SourceId> = blocks.iter().map(|block| block.source).collect();
         assert_eq!(sources, vec![SourceId::Codex]);
     }

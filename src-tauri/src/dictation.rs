@@ -641,11 +641,12 @@ pub(crate) async fn delete_history_for_profile(
     profile: &str,
     id: &str,
 ) -> Result<(), AppError> {
-    let result = sqlx::query::query("DELETE FROM dictation_history WHERE id = ? AND profile = ?")
-        .bind(id)
-        .bind(profile)
-        .execute(pool)
-        .await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let window =
+        crate::db::repositories::dictation_window(&mut tx, profile, chrono::Utc::now()).await?;
+    let result=sqlx::query::query("DELETE FROM dictation_history WHERE id=? AND profile=? AND julianday(created_at)>=julianday(?)")
+        .bind(id).bind(profile).bind(window.available_from).execute(&mut *tx).await?;
+    tx.commit().await?;
     if result.rows_affected() == 0 {
         return Err(AppError::new(
             "dictation_not_found",
@@ -672,11 +673,14 @@ pub(crate) async fn delete_history_authorized(
     let expected = authority
         .external_target()
         .and_then(|target| target["createdAt"].as_str());
+    let window =
+        crate::db::repositories::dictation_window(&mut tx, profile, chrono::Utc::now()).await?;
     let result = sqlx::query::query(
-        "DELETE FROM dictation_history WHERE id=? AND profile=? AND (? IS NULL OR created_at = ?)",
+        "DELETE FROM dictation_history WHERE id=? AND profile=? AND julianday(created_at)>=julianday(?) AND (? IS NULL OR created_at = ?)",
     )
     .bind(id)
     .bind(profile)
+    .bind(window.available_from)
     .bind(expected)
     .bind(expected)
     .execute(&mut *tx)
@@ -2426,6 +2430,45 @@ pub fn dictation_settings(
         .map_err(|_| AppError::new("dictation_settings_unavailable", "Settings lock failed."))?
         .clone();
     Ok(DictationSettingsResponse { settings })
+}
+
+#[derive(serde::Deserialize)]
+pub struct RetentionRequest {
+    days: Option<i64>,
+    token: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) async fn dictation_retention(
+    app: AppHandle,
+    request: RetentionRequest,
+) -> Result<crate::db::repositories::DictationWindow, AppError> {
+    let profile = crate::commands::active_profile(&app);
+    let repos = crate::commands::repositories(&app).await?;
+    let changed = request.token.is_some();
+    if profile != crate::commands::active_profile(&app) {
+        return Err(AppError::new("retention_changed", "Reopen settings."));
+    }
+    let window = repos
+        .dictation_retention(
+            &profile,
+            chrono::Utc::now(),
+            request.days,
+            request.token.as_deref(),
+        )
+        .await?;
+    if changed {
+        let _ = app.emit(
+            "clovy-data-changed",
+            serde_json::json!({"profile":profile,"kind":"dictations","deleted":true}),
+        );
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = repos.prune_old_dictation_history().await {
+                tracing::warn!(%e,"dictation cleanup deferred");
+            }
+        });
+    }
+    Ok(window)
 }
 
 #[tauri::command]
@@ -15514,9 +15557,9 @@ mod agent_management_tests {
         let pool = sqlx_sqlite::SqlitePool::connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query::query("CREATE TABLE dictation_history(id TEXT PRIMARY KEY,profile TEXT NOT NULL,text TEXT NOT NULL)").execute(&pool).await.unwrap();
+        sqlx::query::query("CREATE TABLE dictation_history(id TEXT PRIMARY KEY,profile TEXT NOT NULL,text TEXT NOT NULL,created_at TEXT); CREATE TABLE dictation_retention(profile TEXT,days INTEGER,floor_ms INTEGER,revision INTEGER)").execute(&pool).await.unwrap();
         sqlx::query::query(
-            "INSERT INTO dictation_history VALUES('same-id','owner','Synthetic private text')",
+            "INSERT INTO dictation_history VALUES('same-id','owner','Synthetic private text',datetime('now'))",
         )
         .execute(&pool)
         .await

@@ -871,8 +871,8 @@ implementation term), chunk.
 
 **Activity provider**:
 The provider (CLI or endpoint) chosen for the activity usage in Settings,
-Models. Activity text goes only to it; with none chosen, day intelligence is
-inactive and nothing leaves the Mac (see
+Models. Without one, local measurements, goals and reviews remain available.
+Clovy sends no activity text for generation (see
 [docs/day-intelligence.md](docs/day-intelligence.md)).
 _Avoid_: AI, the model.
 
@@ -885,15 +885,21 @@ _Avoid_: summarization (that is the model's job), compression.
 
 **Hour report**:
 One completed local hour with activity, described by the activity provider in
-one call: a short summary and its activities. The minutes shown are Clovy's:
-the hour's measured active minutes split by the model's estimates as weights.
+one call with a short summary, activities and optional workstream placements.
+Clovy reserves directly attributed seconds, apportions only the estimable
+remainder using the provider's weights, and retains unassigned seconds.
 _Avoid_: worklog, timesheet.
 
 **Workstream** (pt-BR "frente de trabalho"):
 A thread of work in one day, grown hour by hour by an anchored fold: an hour
 joins an existing workstream or opens one; titles and other workstreams are
-never rewritten. Its minutes are the sum of its hours' measured minutes.
+never rewritten. It sums the attributed seconds of its hours before rounding.
 _Avoid_: task, ticket, project.
+
+**Estimated focus** (pt-BR "foco estimado"):
+A block with at least 25 minutes of eligible activity on an objective carrying
+a tag the person marked for focus. Interruptions are excluded. This measures
+recorded signals and makes no claim about attention.
 
 **Sitting** (pt-BR "período"):
 Where a workstream's work was located in time: the bounds of the measured

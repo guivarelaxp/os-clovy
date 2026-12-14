@@ -1,3 +1,4 @@
+import type { ProjectResult } from "../../lib/day-intelligence";
 import { IconChevronLeftSmall } from "central-icons/IconChevronLeftSmall";
 import { Fragment } from "react";
 import { useLocale, useT } from "../../i18n";
@@ -8,6 +9,7 @@ import { spanLabels } from "./WorkstreamTimeline";
 type WorkstreamDetailProps = {
   card: TimelineSpan;
   onBack: () => void;
+  onProjects?: () => void;
 };
 
 /**
@@ -15,7 +17,7 @@ type WorkstreamDetailProps = {
  * the breaks between them (or whole hours for records known only by hour),
  * and what was done, hour by hour.
  */
-export function WorkstreamDetail({ card, onBack }: WorkstreamDetailProps) {
+export function WorkstreamDetail({ card, onBack, onProjects }: WorkstreamDetailProps) {
   const t = useT();
   const locale = useLocale();
   const { workstream } = card;
@@ -98,6 +100,11 @@ export function WorkstreamDetail({ card, onBack }: WorkstreamDetailProps) {
         </ol>
       </div>
 
+      {onProjects ? (
+        <button type="button" className="btn btn-secondary" onClick={onProjects}>
+          {t("dayIntelligence.report.projects")}
+        </button>
+      ) : null}
       {notes.length > 0 ? (
         <div className="workstream-detail-section">
           <h4 className="workstream-detail-section-title">{t("activity.workstream.done")}</h4>
@@ -109,5 +116,70 @@ export function WorkstreamDetail({ card, onBack }: WorkstreamDetailProps) {
         </div>
       ) : null}
     </section>
+  );
+}
+
+/** Projects use evidence identities independent of the generated workstream title. */
+export function ProjectResults({ projects }: { projects: ProjectResult[] }) {
+  const t = useT();
+  const locale = useLocale();
+  const duration = (n: number) => formatDuration(n, locale);
+  return (
+    <div className="report-content">
+      <h4>{t("dayIntelligence.report.projects")}</h4>
+      {projects.length === 0 ? <p>{t("dayIntelligence.report.none")}</p> : null}
+      {projects.map((project) => {
+        const hasSignals = project.sources.length > 0;
+        return (
+          <div className="report-period-row" key={project.name}>
+            <h4>{project.name}</h4>
+            <p>
+              {t("dayIntelligence.report.source")} ·{" "}
+              {[
+                ...project.origins.map((o) => t(`activity.edit.origin.${o}`)),
+                ...project.sources,
+              ].join(", ")}
+            </p>
+            <p>
+              {t("dayIntelligence.report.human", { time: duration(project.humanMs) })} ·{" "}
+              {project.executionMs == null
+                ? t("dayIntelligence.report.noExecution")
+                : t("dayIntelligence.report.execution", {
+                    time: duration(project.executionMs),
+                  })}{" "}
+              ·{" "}
+              {t("dayIntelligence.report.wait", {
+                time:
+                  project.waitingMs == null
+                    ? t("dayIntelligence.report.unknown")
+                    : duration(project.waitingMs),
+              })}
+            </p>
+            {hasSignals ? (
+              <p>
+                {t("dayIntelligence.report.attempts", {
+                  failed: project.failed,
+                  attempts: project.attempts,
+                  interventions: project.interventions,
+                  blocked: project.blocked,
+                  reopened: project.reopened,
+                })}
+              </p>
+            ) : null}
+            <p>
+              {project.completed
+                ? t("dayIntelligence.report.validated", {
+                    delivered: project.delivered,
+                    completed: project.completed,
+                  })
+                : t("dayIntelligence.report.insufficient")}
+            </p>
+          </div>
+        );
+      })}
+      {projects.some((p) => !p.sources.length) ? (
+        <p>{t("dayIntelligence.report.noSource")}</p>
+      ) : null}
+    </div>
   );
 }

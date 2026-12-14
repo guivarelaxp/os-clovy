@@ -200,6 +200,22 @@ mod tests {
     }
 
     #[test]
+    fn activity_stage6_read_names_fit_all_private_clients() {
+        let names = WireNames::default();
+        let mut descriptors = crate::mcp_server::tests::REPORT_TOOLS.map(descriptor);
+        names.publish(&mut descriptors).unwrap();
+        for (tool, expected) in descriptors
+            .iter()
+            .zip(crate::mcp_server::tests::REPORT_TOOLS)
+        {
+            let wire = tool["name"].as_str().unwrap();
+            assert_eq!(wire, expected);
+            assert_eq!(names.resolve(wire).unwrap().as_ref(), expected);
+            assert!(format!("mcp_c0123456789012345678901_{wire}").len() <= 64);
+        }
+    }
+
+    #[test]
     fn native_boundary_preserves_every_full_identity() {
         let names = WireNames::default();
         let canonical = [

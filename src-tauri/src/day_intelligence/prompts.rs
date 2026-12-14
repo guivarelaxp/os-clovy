@@ -27,7 +27,9 @@ Rules: describe only what the input shows; never invent work. Group small \
 related steps into one activity. Leisure or personal browsing is an activity \
 too, described plainly. The minutes are only proportions: the app rescales them \
 to the measured active time, and takes the activity's clock times from the \
-sessions you name.";
+sessions you name. Also include \"placements\": group your activities (1-based indices) into workstreams. \
+Use \"workstream_id\" of a continuing thread in CURRENT WORKSTREAMS, preserving its \"title\", or 0 and a short new title. \
+Supply the updated summary and activity numbers for each group exactly once.";
 
 pub const WORKSTREAM_FOLD: &str = "\
 You keep the list of workstreams of a person's day: the threads of work the \
@@ -129,6 +131,7 @@ pub fn hour_report_schema() -> Value {
         "additionalProperties": false,
         "required": ["summary", "activities"],
         "properties": {
+            "placements":workstream_schema()["properties"]["placements"],
             "summary": { "type": "string" },
             "activities": {
                 "type": "array",

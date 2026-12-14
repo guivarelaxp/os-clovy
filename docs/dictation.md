@@ -114,12 +114,35 @@ continues to use the current focus. Clipboard restoration still runs 700 ms
 after the automatic shortcut. The final check and WindowServer delivery are
 not atomic; event submission does not prove which field consumed the text.
 
-The seven-day dictation history stores the target bundle identifier captured at
+The dictation history stores the target bundle identifier captured at
 `recording_ready`, when available, with both ordinary and low-speech recovery
 entries. Older entries and platforms without a target identifier keep it null.
 History displays the installed app icon when available and the microphone
-otherwise. Dictation excerpts can also be sent to the activity provider as
-bounded, fenced context; see [day intelligence](day-intelligence.md#gating-and-privacy).
+otherwise.
+
+## History retention by profile
+
+Settings > Dictation shows the earliest searchable time for this profile.
+An existing or new profile starts at seven days. Users may choose 30 or
+90 days. Schema version 59 stores the choice, revision and lower time
+bound in `dictation_retention`. A missing row has the seven-day default.
+
+`db::repositories::dictation_window` takes the later of the rolling cutoff
+and the saved lower bound. A change preserves the stricter of the old and
+new cutoffs, so extending the period cannot restore expired rows. The
+`dictation_retention` command returns the affected count and a token for
+review. Cancelling leaves both settings and history intact. Confirmation
+rechecks the profile, revision and impact under the writer lock. Older
+rows become inaccessible immediately. Cleanup deletes expired rows in
+batches and recomputes the cutoff independently for each partition.
+
+History, search, counts, deletion, day panels, MCP list and ID reads
+(including text continuations) use that window before returning data.
+The visible history clears on invalidation and rejects late responses.
+The current period and `availableFrom` accompany history reads. Day
+intelligence composes private counts at read time, keeping dictation text
+out of shared output. Retention changes leave the separate volatile
+reinsertion slot, automatic paste and clipboard restoration unchanged.
 
 ## System output volume during dictation on macOS
 

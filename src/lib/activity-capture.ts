@@ -17,8 +17,28 @@ export type ActivityNotificationSettingsDto = {
   quietHours: { enabled: boolean; start: string; end: string };
 };
 
+export type CaptureLevel = "basic" | "contextual" | "intelligent";
+export type CaptureFields = Record<
+  "title" | "url" | "document" | "text" | "ocr" | "clipboard",
+  boolean
+>;
+export const DEFAULT_CAPTURE_FIELDS: CaptureFields = {
+  title: true,
+  url: true,
+  document: false,
+  text: true,
+  ocr: true,
+  clipboard: true,
+};
+
 export type ActivitySettingsDto = {
+  captureLevel?: CaptureLevel;
+  allowContinuity?: boolean;
+  captureFields?: CaptureFields;
   enabled: boolean;
+  windowVisibility?: boolean;
+  audioActivity?: boolean;
+  inactivityMinutes?: number;
   secondaryMonitors: boolean;
   inputEvents: boolean;
   pauseOnProtectedVideo: boolean;
@@ -26,6 +46,10 @@ export type ActivitySettingsDto = {
   ignoredDomains: string[];
   workHours: ActivityWorkHoursDto;
   retentionDays: number;
+  structuredRetention?: RetentionPeriod | null;
+  dailyRetention?: RetentionPeriod | null;
+  monthlyRetention?: RetentionPeriod | null;
+  projectRetention?: RetentionPeriod | null;
   /** When the day summary is generated on its own ("HH:MM", local). */
   daySummary: { time: string };
   notifications: ActivityNotificationSettingsDto;
@@ -39,6 +63,7 @@ export type ActivityRequiredPermission = "accessibility" | "screenRecording";
 export type ActivityStateDto =
   | { kind: "off" }
   | { kind: "active" }
+  | { kind: "locked" }
   | { kind: "paused"; reason: ActivityPauseReason }
   | { kind: "needsPermissions"; missing: ActivityRequiredPermission[] }
   | { kind: "keyMissing" }
@@ -59,6 +84,20 @@ export type ActivityStatusDto = {
   permissions: ActivityPermissionsDto;
   manualPause: boolean;
   lastFrameAt: string | null;
+  lastTickAt?: string | null;
+  lastStoredAt?: string | null;
+  storedUnavailable?: boolean;
+  processedThrough?: string | null;
+  pauseUntil?: string | null;
+  effectiveLevel?: CaptureLevel | null;
+  reason?: string;
+  coverage?: {
+    eligibleMs: number;
+    basicMs: number;
+    contextualMs: number;
+    contentMs: number;
+  } | null;
+  reducedQuality?: boolean;
   debugExportAvailable: boolean;
 };
 
@@ -73,6 +112,9 @@ export type ActivityDebugExportDto = {
 
 export const DEFAULT_ACTIVITY_SETTINGS: ActivitySettingsDto = {
   enabled: true,
+  windowVisibility: false,
+  audioActivity: false,
+  inactivityMinutes: 5,
   secondaryMonitors: false,
   inputEvents: true,
   pauseOnProtectedVideo: true,
@@ -97,17 +139,25 @@ export async function activityStatus(): Promise<ActivityStatusDto> {
   return invoke<ActivityStatusDto>("activity_status");
 }
 
+export type RetentionPeriod = number | "months12" | "months24" | "untilDeleted";
+export function activityRetentionPreview(settings: ActivitySettingsDto) {
+  return invoke<{ affected: number; token: string; reduced: boolean }>(
+    "activity_retention_preview",
+    { request: { settings } },
+  );
+}
 export async function activitySaveSettings(
   settings: ActivitySettingsDto,
+  token?: string,
 ): Promise<ActivityStatusDto> {
   return invoke<ActivityStatusDto>("activity_save_settings", {
-    request: { settings },
+    request: token ? { settings, token } : { settings },
   });
 }
 
-export async function activitySetPaused(paused: boolean): Promise<ActivityStatusDto> {
+export async function activitySetPaused(paused: boolean, minutes?: 15): Promise<ActivityStatusDto> {
   return invoke<ActivityStatusDto>("activity_set_paused", {
-    request: { paused },
+    request: minutes ? { paused, minutes } : { paused },
   });
 }
 
@@ -117,6 +167,10 @@ export async function activityRequestPermission(
   return invoke<ActivityStatusDto>("activity_request_permission", {
     request: { permission },
   });
+}
+
+export async function activityRetryCapture(): Promise<ActivityStatusDto> {
+  return invoke<ActivityStatusDto>("activity_retry_capture");
 }
 
 export async function activityRecreateDatabase(): Promise<ActivityStatusDto> {
@@ -157,3 +211,32 @@ export function normalizeDomain(raw: string): string {
     return s;
   }
 }
+
+export type TraceSelection = {
+  csv: string;
+  device: string;
+  timeZone: string;
+  from: string;
+  to: string;
+};
+export type TracePreview = {
+  token: string;
+  apps: { id: string; app: string; agreeSeconds: number; differSeconds: number }[];
+  recoverableSeconds: number;
+  overlapSeconds: number;
+  duplicates: number;
+  errors: number;
+  denied: number;
+};
+export type TraceBatch = { id: string; fromMs: number; toMs: number; seconds: number };
+
+export const traceBatches = () =>
+  invoke<TraceBatch[]>("activity_trace", { request: { action: "list" } });
+export const compareTrace = (selection: TraceSelection) =>
+  invoke<TracePreview>("activity_trace", { request: { action: "preview", ...selection } });
+export const importTrace = (selection: TraceSelection, token: string) =>
+  invoke<{ addedSeconds: number }>("activity_trace", {
+    request: { action: "confirm", ...selection, token },
+  });
+export const undoTrace = (id: string) =>
+  invoke("activity_trace", { request: { action: "undo", id } });

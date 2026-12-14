@@ -71,6 +71,10 @@ pub struct NoticeQueue {
 }
 
 impl NoticeQueue {
+    pub(super) fn clear_capture(&mut self) {
+        self.pending
+            .retain(|notice| notice.kind != NoticeKind::CaptureFailed);
+    }
     /// Queues a notice (replacing a pending one of the same kind and day).
     /// Dropped when notifications are off.
     pub fn raise(
@@ -154,6 +158,19 @@ pub fn copy(notice: &Notice, locale: UiLocale) -> (String, String, String) {
         .detail
         .clone()
         .filter(|detail| !detail.trim().is_empty());
+    let detail = if notice.kind == NoticeKind::CaptureFailed {
+        let pair=match detail.as_deref(){
+            Some("permissions")=>("Check activity permissions in Settings.","Verifique as permissões de atividade em Ajustes."),
+            Some("key")=>("Check the database key in Activity settings.","Verifique a chave do banco nos ajustes de atividade."),
+            Some("stalled")=>("No cycle for 60 seconds. Open Today to check capture.","Sem ciclo há 60 segundos. Abra Hoje para verificar a captura."),
+            Some("storage")=>("Could not save activity. Open Activity settings to retry.","Não foi possível salvar a atividade. Abra os ajustes de atividade para tentar de novo."),
+            Some("low_disk")=>("Free up disk space to resume capture.","Libere espaço em disco para retomar a captura."),
+            _=>("Open Today to check capture.","Abra Hoje para verificar a captura."),
+        };
+        Some(if pt { pair.1 } else { pair.0 }.to_owned())
+    } else {
+        detail
+    };
     let (title, fallback) = match (notice.kind, pt) {
         (NoticeKind::SummaryReady, false) => (
             "Your day summary is ready",
@@ -171,12 +188,11 @@ pub fn copy(notice: &Notice, locale: UiLocale) -> (String, String, String) {
             "Não foi possível gerar o resumo do dia",
             "Abra Hoje para tentar de novo.",
         ),
-        (NoticeKind::CaptureFailed, false) => (
-            "Activity capture stopped",
-            "Open Today to see what happened.",
-        ),
+        (NoticeKind::CaptureFailed, false) => {
+            ("Check activity capture", "Open Today to see what happened.")
+        }
         (NoticeKind::CaptureFailed, true) => (
-            "A captura de atividade parou",
+            "Verifique a captura de atividade",
             "Abra Hoje para ver o que aconteceu.",
         ),
     };
@@ -282,6 +298,18 @@ mod tests {
             .take_due(at(4, 21) + Duration::minutes(1), &zone, &settings)
             .is_empty());
         assert_eq!(queue.next_delivery(), Some(at(5, 7)));
+    }
+
+    #[test]
+    fn precision_activity_notice_localizes_permission_loss_without_claiming_capture_stopped() {
+        let notice = Notice {
+            kind: NoticeKind::CaptureFailed,
+            day: "2026-10-04".into(),
+            detail: Some("permissions".into()),
+            deliver_at: at(4, 18),
+        };
+        assert!(copy(&notice, UiLocale::PtBr).1.contains("permissões"));
+        assert!(copy(&notice, UiLocale::En).1.contains("permissions"));
     }
 
     #[test]

@@ -9,11 +9,12 @@ use serde_json::{json, Value};
 
 use super::db::{TimelineGapDto, TimelineSessionDto};
 use super::stats::TimelineStatsDto;
-use super::{search_view, timeline_view};
+pub(crate) mod pages;
 use crate::activity::settings::ActivitySettings;
 use crate::activity::store::ActivityStore;
 use crate::day_intelligence::schedule::{self, LocalZone, SystemZone};
 use crate::domain::types::AppError;
+use pages::Page;
 
 pub const SEARCH_ACTIVITY: &str = "search_activity";
 pub const GET_ACTIVITY_TIMELINE: &str = "get_activity_timeline";
@@ -34,10 +35,11 @@ pub fn descriptors(capture_enabled: bool) -> Vec<Value> {
     vec![
         json!({
             "name": GET_ACTIVITY_TIMELINE,
-            "description": "Read the user's activity timeline (app sessions with browser domain or editor workspace, category, and gaps for idle, sleep, or paused capture) and its totals for a period. Sessions and gaps are complete records overlapping [from, to); totals count only time within the requested period. Active state comes from the materialized timeline, updated by the activity ETL approximately every 30 seconds. Times are RFC 3339; omit both bounds for today so far. Long periods are truncated (see `truncated`, `totalSessions`, `totalGaps`); ask for a shorter period to see everything.",
+            "description": "Read the user's activity timeline (app sessions with browser domain or editor workspace, category, and gaps for idle, sleep, or paused capture) and its totals for a period. Sessions and gaps are complete records overlapping [from, to); totals count only time within the requested period. Active state comes from the materialized timeline, updated by the activity ETL approximately every 30 seconds. Times are RFC 3339; omit both bounds for today so far. For more rows repeat the arguments with nextCursor as cursor. Count totals once.",
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "cursor":{"type":"string"},
                     "from": { "type": "string", "description": "Start, RFC 3339 with offset (default: local midnight today)." },
                     "to": { "type": "string", "description": "End, RFC 3339 with offset (default: now)." }
                 },
@@ -52,6 +54,7 @@ pub fn descriptors(capture_enabled: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
+                    "cursor":{"type":"string"},
                     "from": { "type": "string", "description": "Optional start, RFC 3339 with offset." },
                     "to": { "type": "string", "description": "Optional end, RFC 3339 with offset." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "default": DEFAULT_RESULTS }
@@ -127,6 +130,7 @@ pub(crate) fn session_json(session: &TimelineSessionDto) -> Value {
 
 pub(crate) fn gap_json(gap: &TimelineGapDto) -> Value {
     json!({
+        "id":gap.id,
         "kind": gap.kind,
         "pauseReason": gap.pause_reason,
         "startedAt": local(&gap.started_at),
@@ -155,42 +159,86 @@ pub async fn dispatch(
     arguments: &Value,
     now: DateTime<Utc>,
 ) -> Option<Result<Value, AppError>> {
-    match name {
-        GET_ACTIVITY_TIMELINE => Some(get_timeline(store, settings, arguments, now).await),
-        SEARCH_ACTIVITY => Some(search(store, settings, arguments, now).await),
-        _ => None,
+    if !is_activity_tool(name) {
+        return None;
     }
+    Some(
+        async {
+            let page = Page::start(store, settings, name, arguments, now, json!("direct")).await?;
+            let effective = page.settings(settings, now);
+            Box::pin(paged(store, &effective, name, arguments, page)).await
+        }
+        .await,
+    )
 }
 
-async fn get_timeline(
+pub(crate) async fn view(
     store: &ActivityStore,
     settings: &ActivitySettings,
-    arguments: &Value,
-    now: DateTime<Utc>,
-) -> Result<Value, AppError> {
-    let (from, to) = range(arguments, &SystemZone, now)?;
-    let view = timeline_view(store, settings, from, to, now)
-        .await
-        .map_err(|error| AppError::new("activity_timeline_failed", error.to_string()))?;
-    let truncated = view.sessions.len() > MAX_SESSIONS || view.gaps.len() > MAX_GAPS;
-    Ok(json!({
-        "from": local_at(from),
-        "to": local_at(to),
-        "sessions": view.sessions.iter().take(MAX_SESSIONS).map(session_json).collect::<Vec<_>>(),
-        "gaps": view.gaps.iter().take(MAX_GAPS).map(gap_json).collect::<Vec<_>>(),
-        "totalSessions": view.sessions.len(),
-        "totalGaps": view.gaps.len(),
-        "stats": stats_json(&view.stats),
-        "truncated": truncated,
-    }))
+    range: super::db::Interval,
+    page: &Page,
+) -> Result<super::TimelineView, AppError> {
+    super::base_layer(
+        store,
+        settings,
+        range,
+        page.now,
+        &[],
+        crate::activity::settings::Layer::Structured,
+        page.cut,
+    )
+    .await
+    .map_err(|_| AppError::new("activity_timeline_failed", "Activity is unavailable."))
 }
 
-async fn search(
+pub(crate) fn timeline_json(
+    view: &super::TimelineView,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Value {
+    let mut owned = std::collections::HashMap::<i64, i64>::new();
+    for &(id, a, b) in &view.report.owned {
+        *owned.entry(id).or_default() += b - a;
+    }
+    let sessions: Vec<Value> = view
+        .sessions
+        .iter()
+        .map(|s| {
+            let mut row = session_json(s);
+            row["foregroundMs"] = json!(owned.get(&s.id).copied().unwrap_or_default());
+            row["durationMs"] = json!(s.duration_ms);
+            row
+        })
+        .collect();
+    let r = &view.report;
+    json!({
+        "from":local_at(from),"to":local_at(to),
+        "sessions":sessions,"gaps":view.gaps.iter().map(gap_json).collect::<Vec<_>>(),
+        "originExpired":r.origin_expired,"totalSessions":view.sessions.len(),"totalGaps":view.gaps.len(),
+        "stats":stats_json(&view.stats),"coverage":r.coverage,
+        "totals":{"foregroundMs":r.foreground_ms,"interactionMs":r.interaction_ms,"estimatedFocusMs":r.estimated_focus_ms,
+            "agentMs":r.agent_ms,"unclassifiedMs":r.unclassified_ms,"meetingMs":r.meeting_ms}
+    })
+}
+
+pub(crate) async fn paged(
     store: &ActivityStore,
     settings: &ActivitySettings,
+    name: &str,
     arguments: &Value,
-    now: DateTime<Utc>,
+    page: Page,
 ) -> Result<Value, AppError> {
+    let now = page.now;
+    if name == GET_ACTIVITY_TIMELINE {
+        let (from, to) = range(arguments, &SystemZone, now)?;
+        let view = view(store, settings, (from, to), &page).await?;
+        let mut value = timeline_json(&view, from, to);
+        value["revision"] = json!(store.data_revision().await.map_err(|_| pages::restart())?);
+        value["timeZone"] =
+            json!(crate::mcp_server::protocol::local_time_zone_name()
+                .unwrap_or_else(|| "local".into()));
+        return page.finish(value, &[("/sessions", MAX_SESSIONS), ("/gaps", MAX_GAPS)]);
+    }
     let query = arguments
         .get("query")
         .and_then(Value::as_str)
@@ -207,19 +255,23 @@ async fn search(
         });
     let from = time_argument(arguments, "from")?;
     let to = time_argument(arguments, "to")?;
-    let results = search_view(store, settings, query, from, to, limit, now)
+    let results = super::search_at(store, settings, query, (from, to), u32::MAX, now, page.cut)
         .await
         .map_err(|error| AppError::new("activity_search_failed", error.to_string()))?;
-    Ok(json!({
-        "results": results.iter().map(|result| json!({
-            "sessionId": result.session_id,
-            "app": result.app_name,
-            "windowTitle": result.window_title,
-            "url": result.browser_url,
-            "seenAt": local(&result.seen_at),
-            "snippet": result.snippet,
-        })).collect::<Vec<_>>(),
-    }))
+    page.finish(
+        json!({
+            "totalResults":results.len(),
+            "results": results.iter().map(|result| json!({
+                "sessionId": result.session_id,
+                "app": result.app_name,
+                "windowTitle": result.window_title,
+                "url": result.browser_url,
+                "seenAt": local(&result.seen_at),
+                "snippet": result.snippet,
+            })).collect::<Vec<_>>(),
+        }),
+        &[("/results", limit as usize)],
+    )
 }
 
 #[cfg(test)]

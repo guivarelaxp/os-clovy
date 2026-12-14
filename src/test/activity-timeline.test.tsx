@@ -1,3 +1,4 @@
+import timelineStyle from "../styles/activity-timeline.css?inline";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type * as TauriCore from "@tauri-apps/api/core";
@@ -180,6 +181,145 @@ describe("ActivityTimelineView", () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    "keyboard",
+    "pointer",
+  ])("keeps period totals, source and authorized detail by %s", async (method) => {
+    const user = userEvent.setup();
+    const start = new Date(now);
+    start.setHours(9, 0, 0, 0);
+    const instant = (m: number) => new Date(start.getTime() + m * 60000).toISOString();
+    const sessions = mockSessions.map((s, i) => ({
+      ...s,
+      startedAt: instant(i * 15),
+      endedAt: instant(i * 15 + 15),
+      durationMs: 900000,
+    }));
+    const style = document.createElement("style");
+    style.textContent = timelineStyle;
+    document.head.append(style);
+    const result: ActivityTimelineDto = {
+      ...mockReadyTimeline,
+      sessions,
+      gaps: [],
+      stats: {
+        ...mockReadyTimeline.stats,
+        focusedMs: 1800000,
+        idleMs: 0,
+        topApps: [],
+        categories: [],
+      },
+      report: {
+        ...mockReadyTimeline.stats,
+        focusedMs: 1800000,
+        idleMs: 0,
+        topApps: [],
+        categories: [],
+        documents: { 101: "Guide.md" },
+        version: 2,
+        revision: 33,
+        foregroundMs: 1800000,
+        interactionMs: 600000,
+        estimatedFocusMs: 1200000,
+        readingMs: 1200000,
+        supervisionMs: 0,
+        meetingMs: 0,
+        agentMs: 1080000,
+        unclassifiedMs: 0,
+        parallel: [
+          {
+            appName: "Runner",
+            startMs: start.getTime(),
+            endMs: start.getTime() + 1080000,
+            signal: "agent",
+            state: "active",
+          },
+        ],
+        coverage: {
+          fromMs: start.getTime(),
+          toMs: start.getTime() + 6000000,
+          contextualMs: 3000000,
+          contextual: 0.5,
+          basicMs: 3600000,
+          contentMs: 2400000,
+          importedMs: 600000,
+          reason: null,
+          eligibleMs: 6000000,
+          excludedMs: 0,
+          failureMs: 0,
+          unknownMs: 2400000,
+          expiredMs: 0,
+          basic: 0.6,
+          content: 0.4,
+          combined: 0.7,
+          importedOnlyMs: 600000,
+          partialDays: 1,
+          recordedDays: 1,
+          pausedMs: 0,
+        },
+      },
+    };
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "activity_timeline"
+        ? result
+        : cmd === "activity_timeline_session"
+          ? { ...mockSessionDetail, session: sessions[0] }
+          : undefined,
+    );
+    render(<ActivityTimelineView />);
+    await user.click(await screen.findByRole("button", { name: "Sessions" }));
+    const period = screen.getByRole("combobox", { name: "Period" });
+    await user.selectOptions(period, "week");
+    await waitFor(() =>
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "activity_timeline").length,
+      ).toBeGreaterThan(1),
+    );
+    const activate = async (el: HTMLElement) => {
+      if (method === "pointer") await user.click(el);
+      else {
+        el.focus();
+        expect(document.activeElement).toBe(el);
+        await user.keyboard("{Enter}");
+      }
+    };
+    const totals = () => {
+      const metrics = screen.getByRole("region", { name: "Selected period" });
+      expect(metrics.textContent).toContain("30m");
+      expect(metrics.textContent).toContain("18m");
+      expect(metrics.textContent).toContain("60%");
+      expect(metrics.textContent).toContain("40%");
+      expect(metrics.textContent).toContain("70%");
+      expect(metrics.textContent).toContain("Trace");
+    };
+    totals();
+    await activate(screen.getByRole("button", { name: /Visual Studio Code.*15m/ }));
+    expect(await screen.findByText("Local capture")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close details" })).toHaveFocus();
+    expect(
+      getComputedStyle(screen.getByRole("button", { name: "Close details" })).outline,
+    ).toContain("solid");
+    await user.keyboard("{Escape}");
+    const restored = screen.getByRole("button", { name: /Visual Studio Code.*15m/ });
+    expect(restored).toHaveFocus();
+    expect(getComputedStyle(restored).outline).toContain("solid");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Explore by" }), "domain");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Domain" }), "github.com");
+    expect(screen.queryByRole("button", { name: /Visual Studio Code.*15m/ })).toBeNull();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Explore by" }), "file");
+    await user.selectOptions(screen.getByRole("combobox", { name: "File" }), "Guide.md");
+    await activate(screen.getByRole("button", { name: "List" }));
+    totals();
+    await activate(screen.getByRole("button", { name: /Visual Studio Code.*15m/ }));
+    expect(await screen.findByText("Local capture")).toBeTruthy();
+    expect(screen.getByText("TypeScript Documentation")).toBeTruthy();
+    style.remove();
+    expect(
+      invokeMock.mock.calls
+        .map(([cmd]) => cmd)
+        .filter((name) => /record|start_meeting|stop_meeting/.test(name)),
+    ).toEqual([]);
+  });
   it("renders empty state when neverEnabled and turn-on button calls onNavigateToSettings", async () => {
     invokeMock.mockImplementation(async (command: string) => {
       if (command === "activity_timeline") {
@@ -372,7 +512,9 @@ describe("ActivityTimelineView", () => {
     const onNavigateToSettings = vi.fn();
     render(<ActivityTimelineView onNavigateToSettings={onNavigateToSettings} />);
 
-    expect(await screen.findByText(/Encryption key is missing from Keychain/)).toBeInTheDocument();
+    const notice = await screen.findByText(/encryption key/i);
+    expect(notice).toHaveTextContent(/restore access.*retry/i);
+    expect(notice).not.toHaveTextContent(/Keychain|recreate/i);
 
     const openSettingsBtn = screen.getByRole("button", { name: "Open Settings" });
     fireEvent.click(openSettingsBtn);

@@ -83,14 +83,12 @@ pub struct NoteTranscriptionChunk {
 pub struct PendingDictationHistoryItem {
     transaction: sqlx::transaction::Transaction<'static, Sqlite>,
     item: DictationHistoryItemDto,
+    profile: String,
 }
 
 impl PendingDictationHistoryItem {
     pub async fn commit(mut self) -> Result<DictationHistoryItemDto, sqlx::error::Error> {
-        query("DELETE FROM dictation_history WHERE created_at < ?")
-            .bind(dictation_history_cutoff_timestamp())
-            .execute(&mut *self.transaction)
-            .await?;
+        prune_dictations_on(&mut self.transaction, &self.profile, Utc::now(), 256).await?;
         self.transaction.commit().await?;
         Ok(self.item)
     }
@@ -2340,9 +2338,14 @@ impl Repositories {
         &self,
         profile: &str,
     ) -> Result<ProfileDataSummaryDto, sqlx::error::Error> {
+        let mut tx = self.pool.begin().await?;
+        let window = dictation_window(&mut tx, profile, Utc::now()).await?;
+        let dictation=query("SELECT count(*) FROM dictation_history WHERE profile=? AND julianday(created_at)>=julianday(?)")
+            .bind(profile).bind(window.available_from).fetch_one(&mut *tx).await?.get(0);
+        tx.commit().await?;
         Ok(ProfileDataSummaryDto {
             notes: count_profile_rows(&self.pool, "notes", profile).await?,
-            dictation: count_profile_rows(&self.pool, "dictation_history", profile).await?,
+            dictation,
             folders: count_profile_rows(&self.pool, "folders", profile).await?,
             sessions: count_profile_rows(&self.pool, "session_profiles", profile).await?,
             memories: count_profile_rows(&self.pool, "memories", profile).await?,
@@ -2360,6 +2363,11 @@ impl Repositories {
 
         let mut transaction = self.pool.begin().await?;
         query("UPDATE notes SET profile = 'default' WHERE profile = ?")
+            .bind(profile)
+            .execute(&mut *transaction)
+            .await?;
+        prune_dictations_on(&mut transaction, profile, Utc::now(), -1).await?;
+        query("DELETE FROM dictation_retention WHERE profile=?")
             .bind(profile)
             .execute(&mut *transaction)
             .await?;
@@ -2502,6 +2510,10 @@ impl Repositories {
         .await?;
         let artifact_paths = rows.into_iter().map(|row| row.get("path")).collect();
         query("DELETE FROM notes WHERE profile = ?")
+            .bind(profile)
+            .execute(&mut *transaction)
+            .await?;
+        query("DELETE FROM dictation_retention WHERE profile=?")
             .bind(profile)
             .execute(&mut *transaction)
             .await?;
@@ -2690,7 +2702,11 @@ impl Repositories {
         .bind(&item.app_bundle_id)
         .execute(&mut *transaction)
         .await?;
-        Ok(Some(PendingDictationHistoryItem { transaction, item }))
+        Ok(Some(PendingDictationHistoryItem {
+            transaction,
+            item,
+            profile: data_partition.to_owned(),
+        }))
     }
 
     pub async fn list_dictation_history(
@@ -2698,43 +2714,60 @@ impl Repositories {
         profile: &str,
         limit: i64,
     ) -> Result<ListDictationHistoryResponse, sqlx::error::Error> {
-        self.prune_old_dictation_history().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let now = Utc::now();
+        let window = dictation_window(&mut tx, profile, now).await?;
+        prune_dictations_on(&mut tx, profile, now, 256).await?;
         let rows = query(
-            "SELECT id, text, language, provider, created_at, app_bundle_id
-             FROM dictation_history
-             WHERE profile = ? AND created_at >= ?
-             ORDER BY created_at DESC, rowid DESC
-             LIMIT ?",
+            "SELECT id,text,language,provider,created_at,app_bundle_id FROM dictation_history
+                        WHERE profile=? AND julianday(created_at)>=julianday(?)
+                        ORDER BY julianday(created_at) DESC,rowid DESC LIMIT ?",
         )
         .bind(profile)
-        .bind(dictation_history_cutoff_timestamp())
+        .bind(&window.available_from)
         .bind(limit.clamp(1, 500))
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
-
+        tx.commit().await?;
         Ok(ListDictationHistoryResponse {
             items: rows
                 .into_iter()
                 .map(dictation_history_item_from_row)
                 .collect(),
-            retention_days: DICTATION_HISTORY_RETENTION_DAYS,
+            retention_days: window.retention_days,
+            available_from: window.available_from,
         })
     }
 
-    pub async fn prune_old_dictation_history(&self) -> Result<(), sqlx::error::Error> {
-        query("DELETE FROM dictation_history WHERE created_at < ?")
-            .bind(dictation_history_cutoff_timestamp())
-            .execute(&self.pool)
-            .await?;
+    pub async fn prune_old_dictation_history(&self) -> Result<(), sqlx::Error> {
+        self.prune_dictations_at(Utc::now()).await
+    }
+
+    async fn prune_dictations_at(&self, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+        for row in query("SELECT DISTINCT profile FROM dictation_history")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            loop {
+                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+                let count = prune_dictations_on(&mut tx, row.get(0), now, 256).await?;
+                tx.commit().await?;
+                if count < 256 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
         Ok(())
     }
 
-    pub async fn delete_dictation_history_item(&self, id: &str) -> Result<(), sqlx::error::Error> {
-        query("DELETE FROM dictation_history WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Compatibility entry point for the original default partition.
+    pub async fn delete_dictation_history_item(&self, id: &str) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let window = dictation_window(&mut tx, "default", Utc::now()).await?;
+        query("DELETE FROM dictation_history WHERE profile='default' AND id=? AND julianday(created_at)>=julianday(?)")
+            .bind(id).bind(window.available_from).execute(&mut *tx).await?;
+        tx.commit().await
     }
 
     pub async fn create_dictionary_entry(
@@ -6676,7 +6709,6 @@ async fn count_profile_rows(
 ) -> Result<u32, sqlx::error::Error> {
     let statement = match table {
         "notes" => "SELECT COUNT(*) AS count FROM notes WHERE profile = ?",
-        "dictation_history" => "SELECT COUNT(*) AS count FROM dictation_history WHERE profile = ?",
         "folders" => "SELECT COUNT(*) AS count FROM folders WHERE profile = ?",
         "session_profiles" => "SELECT COUNT(*) AS count FROM session_profiles WHERE profile = ?",
         "memories" => "SELECT COUNT(*) AS count FROM memories WHERE profile = ?",
@@ -6878,9 +6910,108 @@ fn dictation_history_item_from_row(row: sqlx_sqlite::SqliteRow) -> DictationHist
     }
 }
 
-pub(crate) fn dictation_history_cutoff_timestamp() -> String {
-    (Utc::now() - Duration::days(DICTATION_HISTORY_RETENTION_DAYS))
-        .to_rfc3339_opts(SecondsFormat::Millis, true)
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DictationWindow {
+    pub retention_days: i64,
+    pub available_from: String,
+    pub affected: i64,
+    pub token: String,
+    #[serde(skip)]
+    revision: i64,
+}
+
+pub(crate) async fn dictation_window(
+    conn: &mut sqlx_sqlite::SqliteConnection,
+    profile: &str,
+    now: DateTime<Utc>,
+) -> Result<DictationWindow, sqlx::Error> {
+    let row = query("SELECT days,floor_ms,revision FROM dictation_retention WHERE profile=?")
+        .bind(profile)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let (days, floor, revision) = row
+        .map(|r| (r.get::<i64, _>(0), r.get::<i64, _>(1), r.get::<i64, _>(2)))
+        .unwrap_or((DICTATION_HISTORY_RETENTION_DAYS, i64::MIN, 0));
+    let start = (now - Duration::days(days)).timestamp_millis().max(floor);
+    Ok(DictationWindow {
+        retention_days: days,
+        revision,
+        available_from: DateTime::from_timestamp_millis(start)
+            .ok_or(sqlx::Error::RowNotFound)?
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+        affected: 0,
+        token: String::new(),
+    })
+}
+
+async fn prune_dictations_on(
+    conn: &mut sqlx_sqlite::SqliteConnection,
+    profile: &str,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> Result<u64, sqlx::Error> {
+    let window = dictation_window(conn, profile, now).await?;
+    let result=query("DELETE FROM dictation_history WHERE rowid IN
+        (SELECT rowid FROM dictation_history WHERE profile=? AND (julianday(created_at) IS NULL OR julianday(created_at)<julianday(?)) LIMIT ?)")
+        .bind(profile).bind(window.available_from).bind(limit).execute(conn).await?;
+    Ok(result.rows_affected())
+}
+
+impl Repositories {
+    /// A preview never writes, including on a profile with no saved choice.
+    /// Changing the period retains the stricter of the old and new cutoffs.
+    pub(crate) async fn dictation_retention(
+        &self,
+        profile: &str,
+        now: DateTime<Utc>,
+        days: Option<i64>,
+        token: Option<&str>,
+    ) -> Result<DictationWindow, AppError> {
+        let invalid = || {
+            AppError::new(
+                "retention_changed",
+                "Review the current retention period again.",
+            )
+        };
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut current = dictation_window(&mut tx, profile, now).await?;
+        let Some(days) = days else { return Ok(current) };
+        if !matches!(days, 7 | 30 | 90) {
+            return Err(invalid());
+        }
+        let old = DateTime::parse_from_rfc3339(&current.available_from)
+            .map_err(|_| invalid())?
+            .timestamp_millis();
+        let floor = old.max((now - Duration::days(days)).timestamp_millis());
+        let end = DateTime::from_timestamp_millis(floor)
+            .ok_or_else(invalid)?
+            .to_rfc3339();
+        current.affected=query("SELECT count(*) FROM dictation_history WHERE profile=? AND julianday(created_at)>=julianday(?) AND julianday(created_at)<julianday(?)")
+            .bind(profile).bind(&current.available_from).bind(end).fetch_one(&mut *tx).await?.get(0);
+        current.token = crate::activity::attribution::opaque(
+            "dictation-retention",
+            &serde_json::json!([
+                profile,
+                current.revision,
+                current.retention_days,
+                days,
+                current.affected
+            ])
+            .to_string(),
+        );
+        let Some(token) = token else {
+            return Ok(current);
+        };
+        if token != current.token {
+            return Err(invalid());
+        }
+        query("INSERT INTO dictation_retention VALUES(?,?,?,1) ON CONFLICT(profile) DO UPDATE SET days=excluded.days,floor_ms=excluded.floor_ms,revision=revision+1")
+            .bind(profile).bind(days).bind(floor).execute(&mut *tx).await?;
+        let changed = dictation_window(&mut tx, profile, now).await?;
+        tx.commit().await?;
+        Ok(changed)
+    }
 }
 
 fn preview_for(title: &str, content: &str) -> String {
@@ -7528,6 +7659,17 @@ mod tests {
 
     fn scopes(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn retention_stage5_profile_count_ignores_expired_rows_before_cleanup() {
+        let repos = test_repositories().await;
+        query("INSERT INTO dictation_history(id,profile,text,provider,created_at) VALUES('old','alpha','expired','test','2001-01-01T00:00:00Z')")
+            .execute(&repos.pool).await.unwrap();
+        assert_eq!(
+            repos.profile_data_summary("alpha").await.unwrap().dictation,
+            0
+        );
     }
 
     #[tokio::test]
@@ -10599,5 +10741,66 @@ mod tests {
             .clear_trigger_cursor("user@example.com", "email_received")
             .await
             .expect("clear idempotent");
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    #[tokio::test]
+    async fn retention_stage5_thirty_days_cleanup_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx_sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("synthetic.db"))
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options.clone()).await.unwrap();
+        crate::db::migrations::run_migrations(&pool).await.unwrap();
+        let repos = Repositories::new(pool);
+        let start = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        for (id, profile) in [("one", "a"), ("two", "b")] {
+            query("INSERT INTO dictation_history(id,profile,created_at,text,provider) VALUES(?,?,?,'sample','synthetic')").bind(id).bind(profile).bind(start.to_rfc3339()).execute(&repos.pool).await.unwrap();
+        }
+        let p = repos
+            .dictation_retention("a", start, Some(30), None)
+            .await
+            .unwrap();
+        repos
+            .dictation_retention("a", start, Some(30), Some(&p.token))
+            .await
+            .unwrap();
+        repos
+            .prune_dictations_at(start + Duration::days(29))
+            .await
+            .unwrap();
+        let ids: Vec<String> = sqlx::query_scalar::query_scalar("SELECT id FROM dictation_history")
+            .fetch_all(&repos.pool)
+            .await
+            .unwrap();
+        assert_eq!(ids, ["one"]);
+        let at = start + Duration::days(31);
+        let p = repos
+            .dictation_retention("a", at, Some(90), None)
+            .await
+            .unwrap();
+        repos
+            .dictation_retention("a", at, Some(90), Some(&p.token))
+            .await
+            .unwrap();
+        repos.pool.close().await;
+        let reopened = Repositories::new(SqlitePool::connect_with(options).await.unwrap());
+        let w = reopened
+            .dictation_retention("a", at, None, None)
+            .await
+            .unwrap();
+        assert_eq!(w.retention_days, 90);
+        assert_eq!(w.available_from, "2026-01-02T00:00:00.000Z");
+        reopened.prune_dictations_at(at).await.unwrap();
+        let count: i64 = sqlx::query_scalar::query_scalar("SELECT count(*) FROM dictation_history")
+            .fetch_one(&reopened.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }
