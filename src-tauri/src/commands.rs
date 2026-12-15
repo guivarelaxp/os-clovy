@@ -33,14 +33,14 @@ use crate::{
             DeleteFolderRequest, DeleteNoteRequest, DeleteNotesRequest, DictionaryEntryDto,
             DownloadNoteAudioRequest, DownloadNoteAudioResponse, FinishRecordingResponse,
             GetNoteRequest, ImportClaudeProjectsRequest, ListNotesRequest, ListNotesResponse,
-            MemoryDto, MemorySettingsDto, MicrophonePermissionResponse, NoteDto,
-            OpenPrivacySettingsRequest, ProcessingStatus, ProfileDataSummaryDto, RecordingOrigin,
-            RecordingOriginMetadata, RecordingSessionDto, RecordingSource, RecordingSourceMode,
-            RecordingSourceReadinessDto, RecordingStatusDto, RemoveNoteFromFolderRequest,
-            RemoveSessionFromFolderRequest, RenameFolderRequest, RetryProcessingRequest,
-            SessionFolderDto, SessionProfileDto, SessionRequest, SetSessionCompletedRequest,
-            SourceReadinessDto, StartMeetingRecordingRequest, StartRecordingRequest,
-            UpdateDictionaryEntryRequest, UpdateNoteRequest, UpdateNoteResponse,
+            MemoryDto, MemorySettingsDto, NoteDto, OpenPrivacySettingsRequest, ProcessingStatus,
+            ProfileDataSummaryDto, RecordingOrigin, RecordingOriginMetadata, RecordingSessionDto,
+            RecordingSource, RecordingSourceMode, RecordingSourceReadinessDto, RecordingStatusDto,
+            RemoveNoteFromFolderRequest, RemoveSessionFromFolderRequest, RenameFolderRequest,
+            RetryProcessingRequest, SessionFolderDto, SessionProfileDto, SessionRequest,
+            SetSessionCompletedRequest, SourceReadinessDto, StartMeetingRecordingRequest,
+            StartRecordingRequest, UpdateDictionaryEntryRequest, UpdateNoteRequest,
+            UpdateNoteResponse,
         },
     },
     meeting_detection::{MeetingStartRecordingOutcome, MeetingStartRequestState},
@@ -487,12 +487,6 @@ pub async fn import_claude_projects(
         .await?
         .create_linked_folders(&profile, &projects)
         .await?)
-}
-
-/// The current Clovy data partition used by every partition-scoped Rust read.
-#[tauri::command]
-pub fn sticky_active_profile(app: AppHandle) -> String {
-    active_profile(&app)
 }
 
 #[tauri::command]
@@ -1133,15 +1127,6 @@ pub async fn delete_dictionary_entry(
 }
 
 #[tauri::command]
-pub async fn get_microphone_permission_state() -> Result<MicrophonePermissionResponse, AppError> {
-    let (state, recovery_hint) = microphone_permission_state();
-    Ok(MicrophonePermissionResponse {
-        state,
-        recovery_hint,
-    })
-}
-
-#[tauri::command]
 pub async fn check_recording_source_readiness(
     request: CheckRecordingSourceReadinessRequest,
 ) -> Result<RecordingSourceReadinessDto, AppError> {
@@ -1172,11 +1157,6 @@ pub fn clovy_open_external_url(url: String) -> Result<(), AppError> {
         ));
     }
     crate::system_browser::open_in_browser(url.trim())
-}
-
-#[tauri::command]
-pub fn june_open_external_url(url: String) -> Result<(), AppError> {
-    clovy_open_external_url(url)
 }
 
 #[tauri::command]

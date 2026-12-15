@@ -8483,6 +8483,8 @@ fn sync_update_gate_take(app: &AppHandle, event: &serde_json::Value) {
         Some(GateTakeTransition::Started(take_id)) => {
             if gate.observe_dictation_start(take_id) == crate::update_gate::DictationStart::Stop {
                 stop_take_during_update(app, take_id.to_string());
+            } else {
+                crate::providers::local_transcriber::ensure_warm();
             }
         }
         Some(GateTakeTransition::Ended(take_id)) => gate.end_dictation_take(take_id),
@@ -8540,6 +8542,7 @@ fn admit_dictation_start(app: &AppHandle, take_id: Option<&str>) -> Result<(), A
     crate::update_gate::UPDATE_GATE
         .begin_dictation_take(id)
         .inspect_err(|_| reset_shortcut_activation(app))?;
+    crate::providers::local_transcriber::ensure_warm();
     state.remember_admitted_settings(id, settings);
     Ok(())
 }
@@ -14955,6 +14958,7 @@ mod tests {
             let mut settings = crate::providers::default_settings_for_tests();
             settings.transcription_provider = "local".into();
             settings.transcription_model = "parakeet-ultra".into();
+            crate::providers::local_transcriber::ensure_warm();
             state.remember_admitted_settings(id, settings);
             // The helper acknowledges later, while the current selection is Groq.
             let take = if missing_started {

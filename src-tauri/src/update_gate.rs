@@ -28,9 +28,13 @@ struct GateState {
 }
 
 impl GateState {
+    fn capture_active(&self, recording: impl FnOnce() -> bool) -> bool {
+        self.starting_recordings > 0 || !self.dictation_takes.is_empty() || recording()
+    }
+
     /// Takes the install slot when no capture runs or starts.
     fn admit_install(&mut self, capture_active: impl FnOnce() -> bool) -> bool {
-        if self.starting_recordings > 0 || !self.dictation_takes.is_empty() || capture_active() {
+        if self.capture_active(capture_active) {
             return false;
         }
         self.installing = true;
@@ -73,6 +77,10 @@ impl UpdateGate {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn capture_active(&self, recording: impl FnOnce() -> bool) -> bool {
+        self.lock().capture_active(recording)
     }
 
     pub fn begin_recording_start(&self) -> Result<RecordingStart<'_>, AppError> {
@@ -362,5 +370,19 @@ mod tests {
         drop(gate.try_begin_install(|| false).unwrap());
         assert!(gate.begin_recording_start().is_ok());
         assert!(gate.begin_dictation_take("take-a").is_ok());
+    }
+
+    #[test]
+    fn capture_activity_includes_starting_recordings_and_dictation() {
+        let gate = UpdateGate::new();
+        assert!(!gate.capture_active(|| false));
+        gate.begin_dictation_take("a").unwrap();
+        assert!(gate.capture_active(|| false));
+        gate.end_dictation_take("a");
+        let start = gate.begin_recording_start().unwrap();
+        assert!(gate.capture_active(|| false));
+        drop(start);
+        assert!(gate.capture_active(|| true));
+        assert!(!gate.capture_active(|| false));
     }
 }

@@ -564,13 +564,6 @@ pub struct RecoverRecordingRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MicrophonePermissionResponse {
-    pub state: String,
-    pub recovery_hint: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct CheckRecordingSourceReadinessRequest {
     pub source_mode: RecordingSourceMode,
 }

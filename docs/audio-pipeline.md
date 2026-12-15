@@ -457,6 +457,16 @@ Git object IDs of small blobs before hashing them.
 
 ### Offline helper
 
+With Local selected the client warms the model on startup and selection.
+After one hour without a completed warm or transcription, one idle task
+stops and reaps the helper under the same lock that serializes requests.
+A dictation take or a recording (including startup and finalization)
+defers release. Starting capture requests a background warm. A transcription
+can also load on demand and waits for any pending load. Errors stay local.
+The client logs model, reason, load_ms and idle releases without filenames,
+audio or transcripts. Debug builds alone accept CLOVY_LOCAL_MODEL_IDLE_SECS
+from 1 to 3599 for verification.
+
 `Clovy Local Transcriber.app` is an arm64 SwiftPM helper with minimum macOS 14.
 Build it with `pnpm local-transcriber:prepare`. The build checks the pinned
 package sources and resolution and embeds the licenses and

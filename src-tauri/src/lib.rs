@@ -9,7 +9,6 @@ pub mod app_paths;
 pub mod app_preferences;
 pub mod approval_broker;
 pub mod audio;
-mod background_image;
 pub mod browser;
 mod browser_broker;
 pub mod chat_engine;
@@ -194,9 +193,6 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            background_image::choose_background_image,
-            background_image::read_background_image,
-            background_image::remove_background_image,
             theme_icon::set_dock_icon,
             print_current_webview,
             commands::bootstrap_app,
@@ -281,7 +277,6 @@ pub fn run() {
             commands::assign_session_to_folder,
             commands::list_session_profiles,
             commands::assign_session_to_profile,
-            commands::sticky_active_profile,
             commands::profile_data_summary,
             commands::move_profile_data_to_default,
             commands::delete_profile_data,
@@ -300,12 +295,10 @@ pub fn run() {
             commands::set_folder_memory_disabled,
             commands::memory_settings,
             commands::set_memory_enabled,
-            commands::get_microphone_permission_state,
             commands::check_recording_source_readiness,
             commands::open_privacy_settings,
             commands::reveal_path,
             commands::clovy_open_external_url,
-            commands::june_open_external_url,
             commands::start_meeting_recording,
             commands::detect_meeting_window,
             commands::start_recording,
@@ -443,8 +436,6 @@ pub fn run() {
             mcp_server::mcp_server_set_enabled,
             approval_broker::external::mcp_external_approvals,
             approval_broker::external::mcp_external_approval_decide,
-            chat_engine::chat_engine_catalog,
-            chat_engine::chat_default_engine,
         ])
         .manage(RecordingPresenceBoundsState::default())
         .manage(note_save_flush::NoteSaveFlushState::default())

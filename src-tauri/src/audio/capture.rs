@@ -355,6 +355,7 @@ pub fn start_capture_with_cancel(
     // Holds an update install back until this recording is published in
     // `ACTIVE_RECORDING` (or fails); refused while an update installs.
     let _update_gate = crate::update_gate::UPDATE_GATE.begin_recording_start()?;
+    crate::providers::local_transcriber::ensure_warm();
     {
         // Waits for a recording that is still finalizing to release its
         // devices; that recording is no longer in `ACTIVE_RECORDING`.

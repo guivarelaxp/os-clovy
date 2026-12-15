@@ -106,6 +106,7 @@ struct Process {
     model_id: LocalModelId,
     model_dir: PathBuf,
     request_id: u64,
+    last_activity: tokio::time::Instant,
 }
 impl Process {
     async fn request(
@@ -154,7 +155,17 @@ impl Process {
         let _ = self.child.wait().await;
     }
 }
+fn idle_timeout(debug: bool, seconds: Option<&str>) -> Duration {
+    let value = seconds
+        .filter(|_| debug)
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| (1..3600).contains(n))
+        .unwrap_or(3600);
+    Duration::from_secs(value)
+}
+
 pub struct LocalTranscriber {
+    idle: Duration,
     executable: PathBuf,
     timeout: Duration,
     process: Mutex<Option<Process>>,
@@ -163,8 +174,9 @@ pub struct LocalTranscriber {
 }
 
 impl LocalTranscriber {
-    fn new(executable: PathBuf, timeout: Duration) -> Self {
+    fn new(executable: PathBuf, timeout: Duration, idle: Duration) -> Self {
         Self {
+            idle,
             executable,
             timeout,
             process: Mutex::new(None),
@@ -191,6 +203,7 @@ impl LocalTranscriber {
         &self,
         model: &LocalSelection,
         request: Option<serde_json::Value>,
+        reason: &str,
     ) -> Result<serde_json::Value, AppError> {
         let mut stopped = self.stop.subscribe();
         let mut slot = self.process.lock().await;
@@ -230,12 +243,18 @@ impl LocalTranscriber {
                     model_id: model.id,
                     model_dir: model.directory.clone(),
                     request_id: 0,
+                    last_activity: tokio::time::Instant::now(),
                 });
-                process
+                let response = process
                     .as_mut()
                     .ok_or_else(failed)?
                     .request(serde_json::json!({"op":"load","model_dir":model.directory}))
                     .await?;
+                eprintln!(
+                    "Local transcriber loaded model={} reason={reason} load_ms={}",
+                    model.id.as_str(),
+                    response["load_ms"].as_f64().unwrap_or_default()
+                );
             }
             match request {
                 Some(request) => process.as_mut().ok_or_else(failed)?.request(request).await,
@@ -247,6 +266,9 @@ impl LocalTranscriber {
             _ = stopped.changed() => Err(failed()),
         };
         if result.is_ok() && self.selected() == Some(model.id) {
+            if let Some(process) = process.as_mut() {
+                process.last_activity = tokio::time::Instant::now();
+            }
             *slot = process;
         } else if let Some(process) = process {
             process.stop().await;
@@ -254,8 +276,44 @@ impl LocalTranscriber {
         result
     }
 
+    async fn reap_idle(self: Arc<Self>, active: impl Fn() -> bool) {
+        let mut stopped = self.stop.subscribe();
+        let mut delay = self.idle;
+        while !*stopped.borrow() {
+            tokio::select! {
+                _ = stopped.changed() => break,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            let mut slot = self.process.lock().await;
+            delay = self.idle;
+            let Some(process) = slot.as_ref() else {
+                continue;
+            };
+            if let Some(left) = self.idle.checked_sub(process.last_activity.elapsed()) {
+                delay = left;
+            } else if active() {
+                delay = self.idle.min(Duration::from_millis(500));
+            } else if let Some(process) = slot.take() {
+                let id = process.model_id;
+                process.stop().await;
+                eprintln!(
+                    "Local transcriber released model={} reason=idle",
+                    id.as_str()
+                );
+            }
+        }
+    }
+
+    async fn ensure_warm(&self, model: &LocalSelection) -> Result<(), AppError> {
+        if self.selected() == Some(model.id) && self.process.lock().await.is_none() {
+            self.call(model, None, "capture").await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(test, unix))]
     async fn warm(&self, model: &LocalSelection) -> Result<(), AppError> {
-        self.call(model, None).await.map(|_| ())
+        self.call(model, None, "selection").await.map(|_| ())
     }
 
     async fn shutdown(&self) {
@@ -298,7 +356,7 @@ impl LocalTranscribe for LocalTranscriber {
         language: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<LocalTranscription, AppError>> + Send + 'a>> {
         Box::pin(async move {
-            let result = self.call(model, Some(serde_json::json!({"op":"transcribe","audio_path":audio_path,"language":language}))).await?;
+            let result = self.call(model, Some(serde_json::json!({"op":"transcribe","audio_path":audio_path,"language":language})),"demand").await?;
             serde_json::from_value(result).map_err(|_| failed())
         })
     }
@@ -324,10 +382,23 @@ pub fn setup(app: &mut tauri::App) {
         packaged
     };
     if let Some(executable) = executable {
-        let client = CLIENT
-            .get_or_init(|| Arc::new(LocalTranscriber::new(executable, Duration::from_secs(120))));
+        let client = CLIENT.get_or_init(|| {
+            let idle = idle_timeout(
+                cfg!(debug_assertions),
+                std::env::var("CLOVY_LOCAL_MODEL_IDLE_SECS").ok().as_deref(),
+            );
+            let client = Arc::new(LocalTranscriber::new(
+                executable,
+                Duration::from_secs(120),
+                idle,
+            ));
+            tauri::async_runtime::spawn(client.clone().reap_idle(|| {
+                crate::update_gate::UPDATE_GATE.capture_active(crate::updates::capture_active)
+            }));
+            client
+        });
         app.manage(client.clone());
-        selection_changed();
+        refresh_selection("startup");
     }
 }
 pub async fn transcribe(
@@ -357,7 +428,24 @@ pub async fn transcribe(
     })
 }
 
+pub fn ensure_warm() {
+    if let Some(client) = CLIENT.get() {
+        if let Some(id) = client.selected() {
+            let client = client.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(model) = super::transcription::acquire_local(id) {
+                    let _ = client.ensure_warm(&model).await;
+                }
+            });
+        }
+    }
+}
+
 pub fn selection_changed() {
+    refresh_selection("selection");
+}
+
+fn refresh_selection(reason: &'static str) {
     if let Some(client) = CLIENT.get() {
         let selected = {
             let mut slot = client
@@ -376,7 +464,7 @@ pub fn selection_changed() {
             if let Some(model) =
                 selected.and_then(|id| super::transcription::acquire_local(id).ok())
             {
-                let _ = client.warm(&model).await;
+                let _ = client.call(&model, None, reason).await;
             }
         });
     }
@@ -411,7 +499,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let helper = LocalTranscriber::new(script, timeout);
+        let helper = LocalTranscriber::new(script, timeout, Duration::from_secs(3600));
         helper.select(Some(LocalModelId::ParakeetUltra));
         (dir, helper)
     }
@@ -427,6 +515,110 @@ while IFS= read -r line; do
  *) printf '{"ok":true,"request_id":%s,"model_id":"%s","text":"Olá mundo","tokens":[{"t":"▁Olá","start_ms":0,"end_ms":100},{"t":"▁mundo","start_ms":500,"end_ms":700}],"duration_ms":700,"language":"pt"}\n' "$request_id" "$model_id";;
  esac
 done"#;
+    #[test]
+    fn release_ignores_debug_deadline() {
+        assert_eq!(idle_timeout(false, Some("5")), Duration::from_secs(3600));
+        assert_eq!(idle_timeout(true, Some("0")), Duration::from_secs(3600));
+        assert_eq!(idle_timeout(true, Some("5")), Duration::from_secs(5));
+    }
+
+    async fn wait_idle(client: &LocalTranscriber) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while client.process.lock().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_reaps_then_loads_again_only_when_needed() {
+        let (dir, mut client) = fake(GOOD, Duration::from_secs(3));
+        client.idle = Duration::from_millis(100);
+        let model = LocalSelection::fixture("/model", LocalModelId::ParakeetUltra);
+        let client = Arc::new(client);
+        let task = tokio::spawn(client.clone().reap_idle(|| false));
+        client.select(None);
+        client.ensure_warm(&model).await.unwrap();
+        assert!(!dir.path().join("pids").exists());
+        client.select(Some(model.id));
+        for _ in 0..2 {
+            client
+                .transcribe(&model, Path::new("test.wav"), None)
+                .await
+                .unwrap();
+        }
+        wait_idle(&client).await;
+        client
+            .transcribe(&model, Path::new("test.wav"), None)
+            .await
+            .unwrap();
+        wait_idle(&client).await;
+        client.ensure_warm(&model).await.unwrap();
+        client.ensure_warm(&model).await.unwrap();
+        client.shutdown().await;
+        task.await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("pids"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        let ops: Vec<_> = std::fs::read_to_string(dir.path().join("requests"))
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["op"].clone())
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                "load",
+                "transcribe",
+                "transcribe",
+                "load",
+                "transcribe",
+                "load"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_waits_for_capture_and_an_inflight_request() {
+        let slow = GOOD.replace("*) printf", "*) sleep 0.25; printf");
+        let (dir, mut client) = fake(&slow, Duration::from_secs(4));
+        client.idle = Duration::from_millis(80);
+        let client = Arc::new(client);
+        let gate = Arc::new(crate::update_gate::UpdateGate::new());
+        gate.begin_dictation_take("active").unwrap();
+        let held = gate.clone();
+        let task = tokio::spawn(
+            client
+                .clone()
+                .reap_idle(move || held.capture_active(|| false)),
+        );
+        let model = LocalSelection::fixture("/model", LocalModelId::ParakeetUltra);
+        client.ensure_warm(&model).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(client.process.lock().await.is_some());
+        gate.end_dictation_take("active");
+        client
+            .transcribe(&model, Path::new("test.wav"), None)
+            .await
+            .unwrap();
+        assert!(client.process.lock().await.is_some());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("pids"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        wait_idle(&client).await;
+        client.shutdown().await;
+        task.await.unwrap();
+    }
     #[tokio::test]
     async fn parakeet_review_disable_reaps_a_process_returned_by_an_overlapping_call() {
         let (_dir, helper) = fake(GOOD, Duration::from_secs(2));

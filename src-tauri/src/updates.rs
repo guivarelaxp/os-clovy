@@ -20,7 +20,7 @@ const CAPTURE_POLL: Duration = Duration::from_millis(500);
 
 /// A meeting recording runs or is still writing its files. Dictation takes
 /// are tracked inside the gate itself.
-fn capture_active() -> bool {
+pub(crate) fn capture_active() -> bool {
     crate::audio::capture::is_capture_active() || crate::audio::capture::is_capture_finalizing()
 }
 

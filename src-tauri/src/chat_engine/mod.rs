@@ -428,22 +428,6 @@ pub(crate) async fn start_cli_turn_guarded(
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CliEngineDto {
-    pub id: CliKind,
-    pub name: &'static str,
-    pub installed: bool,
-    pub reason: Option<String>,
-    pub model_id: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatEngineCatalogDto {
-    pub clis: Vec<CliEngineDto>,
-}
-
 /// The engine new chat work starts on (sessions, note chat, Home handoffs;
 /// ADR-0062).
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -465,34 +449,4 @@ pub fn default_engine_of(
         model_id: engine_model_id(cli),
         cli,
     }
-}
-
-/// The default chat engine, after the one-time move to the default CLI
-/// (`crate::providers::ensure_cli_default`). Needs no network.
-#[tauri::command]
-pub async fn chat_default_engine(
-    state: tauri::State<'_, crate::providers::ProviderSettingsState>,
-) -> Result<ChatDefaultEngineDto, AppError> {
-    crate::providers::ensure_cli_default(&state).await;
-    Ok(default_engine_of(&crate::providers::settings_snapshot(
-        &state,
-    )?))
-}
-
-/// The local CLI engines a chat session can use, installed or not.
-#[tauri::command]
-pub async fn chat_engine_catalog() -> Result<ChatEngineCatalogDto, AppError> {
-    let env = crate::llm::shell_env::login_env().await;
-    let detected = crate::llm::detect::detect_all(&env).await;
-    let clis = detected
-        .into_iter()
-        .map(|cli| CliEngineDto {
-            id: cli.id,
-            name: cli.id.display_name(),
-            installed: cli.installed,
-            reason: cli.reason,
-            model_id: engine_model_id(cli.id),
-        })
-        .collect();
-    Ok(ChatEngineCatalogDto { clis })
 }
