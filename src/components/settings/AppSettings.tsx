@@ -13,7 +13,8 @@ import { IconExclamationCircle } from "central-icons/IconExclamationCircle";
 import { IconMoonStar } from "central-icons/IconMoonStar";
 import { IconSun } from "central-icons/IconSun";
 import { IconTelevision } from "central-icons/IconTelevision";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import {
   INTERFACE_LOCALE_OPTIONS,
@@ -2601,6 +2602,16 @@ function numericPayload(value: unknown) {
   return 0;
 }
 
+export function settingsModelPlacement(
+  rect: Pick<DOMRect, "top" | "bottom">,
+  viewportHeight: number,
+) {
+  const below = viewportHeight - rect.bottom - 16;
+  const above = rect.top - 16;
+  const side = below < 240 && above > below ? "top" : "bottom";
+  return { side, maxHeight: Math.max(0, Math.min(480, side === "top" ? above : below)) } as const;
+}
+
 function ModelRow({
   title,
   description,
@@ -2640,6 +2651,37 @@ function ModelRow({
 }) {
   const t = useT();
   const model = selectedModel(options, value);
+  const [placement, setPlacement] = useState<{ side: "top" | "bottom"; style: CSSProperties }>();
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    if (!open || readOnly || !trigger) return;
+    const measure = () => {
+      const rect = trigger.getBoundingClientRect();
+      const { side, maxHeight } = settingsModelPlacement(rect, window.innerHeight);
+      setPlacement({
+        side,
+        style: {
+          "--model-max-height": `${maxHeight}px`,
+          "--model-anchor": `${Math.max(0, side === "top" ? window.innerHeight - rect.top : rect.bottom)}px`,
+          right: Math.max(
+            24,
+            Math.min(window.innerWidth - rect.right, window.innerWidth - 420 - 24),
+          ),
+        } as CSSProperties,
+      });
+    };
+    function scroll(event: Event) {
+      if (event.target instanceof Node && popoverRef.current?.contains(event.target)) return;
+      measure();
+    }
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", scroll, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", scroll, true);
+    };
+  }, [open, readOnly, triggerRef, popoverRef]);
   const modelLabel = t("settings.models.modelLabel.generation");
   return (
     <div className="settings-row settings-model-row">
@@ -2669,7 +2711,7 @@ function ModelRow({
             type="button"
             className="model-summary-button"
             onClick={readOnly ? undefined : onToggle}
-            aria-label={t("settings.models.changeAria", { model: modelLabel })}
+            aria-label={`${t("settings.models.changeAria", { model: modelLabel })}, ${model.name}`}
             aria-haspopup="dialog"
             aria-expanded={readOnly ? false : open}
             disabled={readOnly}
@@ -2681,22 +2723,26 @@ function ModelRow({
             <IconChevronDownSmall size={14} aria-hidden />
           </button>
         </HoverTip>
-        {open && !readOnly ? (
-          <ModelPickerPopover
-            mode="generation"
-            flyout={flyout}
-            model={model}
-            options={options}
-            search={search}
-            popoverRef={popoverRef}
-            searchRef={searchRef}
-            className="settings-model-popover"
-            ariaLabel={t("settings.models.chooseAria", { model: modelLabel })}
-            onFlyoutChange={onFlyoutChange}
-            onSearchChange={onSearchChange}
-            onSelect={onSelect}
-          />
-        ) : null}
+        {open && !readOnly
+          ? createPortal(
+              <ModelPickerPopover
+                placement={placement}
+                mode="generation"
+                flyout={flyout}
+                model={model}
+                options={options}
+                search={search}
+                popoverRef={popoverRef}
+                searchRef={searchRef}
+                className="settings-model-popover"
+                ariaLabel={t("settings.models.chooseAria", { model: modelLabel })}
+                onFlyoutChange={onFlyoutChange}
+                onSearchChange={onSearchChange}
+                onSelect={onSelect}
+              />,
+              document.body,
+            )
+          : null}
       </div>
     </div>
   );

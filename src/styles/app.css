@@ -10754,7 +10754,7 @@ button.memory-project:hover {
    * the name still ellipsizes past the cap so a long model name can't run
    * away. */
   width: fit-content;
-  max-width: 240px;
+  max-width: 100%;
   min-width: 0;
   min-height: var(--control-lg);
   padding: var(--sp-2) var(--sp-3);
@@ -10793,9 +10793,34 @@ button.memory-project:hover {
 }
 
 .settings-model-popover {
-  top: calc(100% + var(--sp-1));
-  right: 0;
+  position: fixed;
+  width: min(420px, calc(100vw - 48px));
+  max-height: var(--model-max-height);
+  top: calc(var(--model-anchor) + var(--sp-1));
   bottom: auto;
+  transform-origin: top right;
+}
+
+.settings-model-popover[data-side="top"] {
+  top: auto;
+  bottom: calc(var(--model-anchor) + var(--sp-1));
+  transform-origin: bottom right;
+}
+
+.settings-model-popover .agent-composer-model-list {
+  overscroll-behavior: contain;
+}
+
+.settings-model-popover .agent-composer-model-row {
+  flex-shrink: 0;
+  align-items: flex-start;
+}
+
+.settings-model-popover .agent-composer-model-row-name,
+.model-summary-hovercard .agent-composer-model-detail-name > span:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
 }
 
 .model-summary-logo {

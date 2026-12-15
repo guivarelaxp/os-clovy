@@ -173,7 +173,7 @@ describe("OpenRouter text model catalog", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Retry model list" })).not.toBeInTheDocument(),
     );
-    expect(screen.getByRole("button", { name: "Change text model" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Change text model,/ })).toBeDisabled();
     expect(mocks.invoke.mock.calls.some(([command]) => command === "set_provider_model")).toBe(
       false,
     );
@@ -219,7 +219,7 @@ describe("OpenRouter text model catalog", () => {
   ] as const)("shows generation model details on %s", async (interaction) => {
     const user = userEvent.setup();
     renderSettings();
-    await user.click(await screen.findByRole("button", { name: "Change text model" }));
+    await user.click(await screen.findByRole("button", { name: /^Change text model,/ }));
     const option = await screen.findByRole("option", { name: "Text model 2" });
     if (interaction === "pointer") await user.hover(option);
     else fireEvent.focus(option);
@@ -229,7 +229,7 @@ describe("OpenRouter text model catalog", () => {
   it("offers all text models without tools or keys and saves only the chosen text model", async () => {
     const user = userEvent.setup();
     renderSettings();
-    await user.click(await screen.findByRole("button", { name: "Change text model" }));
+    await user.click(await screen.findByRole("button", { name: /^Change text model,/ }));
     for (const model of models)
       expect(await screen.findByRole("option", { name: model.name })).toBeEnabled();
     expect(screen.queryByRole("switch", { name: /auto/i })).not.toBeInTheDocument();
@@ -246,13 +246,13 @@ describe("OpenRouter text model catalog", () => {
     catalogFails = true;
     const user = userEvent.setup();
     renderSettings();
-    await user.click(await screen.findByRole("button", { name: "Change text model" }));
+    await user.click(await screen.findByRole("button", { name: /^Change text model,/ }));
     expect(
       await screen.findByText(
         "The model list could not be loaded. Your saved model is still selected.",
       ),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Change text model" })).toHaveTextContent(
+    expect(screen.getByRole("button", { name: /^Change text model,/ })).toHaveTextContent(
       "vendor/saved",
     );
     catalogFails = false;

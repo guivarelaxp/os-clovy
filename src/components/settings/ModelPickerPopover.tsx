@@ -61,6 +61,7 @@ export function ModelPickerPopover({
   popoverRef,
   searchRef,
   className,
+  placement,
   title: titleProp,
   ariaLabel: ariaLabelProp,
   suggestedListLabel: suggestedListLabelProp,
@@ -80,6 +81,7 @@ export function ModelPickerPopover({
   popoverRef: RefObject<HTMLDivElement>;
   searchRef: RefObject<HTMLInputElement>;
   className?: string;
+  placement?: { side: "top" | "bottom"; style: React.CSSProperties };
   title?: string;
   ariaLabel?: string;
   suggestedListLabel?: string;
@@ -259,7 +261,7 @@ export function ModelPickerPopover({
 
   useLayoutEffect(() => {
     fade.update();
-  }, [flyout, options, search, privateOnly, fade.update]);
+  }, [flyout, options, search, privateOnly, placement, fade.update]);
 
   useEffect(() => {
     setCatalogHover(null);
@@ -576,6 +578,8 @@ export function ModelPickerPopover({
   return (
     <div
       ref={popoverRef}
+      data-side={placement?.side}
+      style={placement?.style}
       className={["agent-composer-model-popover", className].filter(Boolean).join(" ")}
       role="dialog"
       aria-label={ariaLabel}
