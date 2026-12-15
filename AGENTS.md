@@ -584,7 +584,18 @@ teammates' agent starts from it. Run `trail check` before you commit or open
 a PR: it flags a change that goes against a learning.
 <!-- trail:end -->
 
+## Activity reports
+
+Use `clovy-mcp activity report --dir "<MCP directory>"` for an authenticated report.
+Replace `report` with `sessions`, `events` or `tags` for the other views.
+See `src-tauri/src/mcp_server/report_cli.rs`
+for filters and output formats. When extending pagination, keep continuation handles
+in `src-tauri/src/activity/timeline/agent_tools/pages.rs` short-lived and recheck
+access on each page.
+
 ## Contexto por área
 
+- [src-tauri/src/activity/exchange/AGENTS.md](src-tauri/src/activity/exchange/AGENTS.md) covers local CSV preview, import and undo.
+- [src-tauri/src/activity/sources/AGENTS.md](src-tauri/src/activity/sources/AGENTS.md) covers profile-scoped activity references.
 - [src-tauri/src/activity/windows/AGENTS.md](src-tauri/src/activity/windows/AGENTS.md): Windows capture adapter.
 - [src-tauri/src/dictation_output_duck/AGENTS.md](src-tauri/src/dictation_output_duck/AGENTS.md): Optional macOS system-output attenuation, ownership and restoration.

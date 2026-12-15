@@ -7,7 +7,7 @@ spec: [openspec/specs/activity-capture/spec.md](../../../../openspec/specs/activ
 | File | Role |
 |---|---|
 | `mod.rs` | `WinActivityPlatform`; `system_idle_ms` via `GetLastInputInfo` + `GetTickCount` (u32 wraparound) |
-| `window.rs` | Foreground window identity; packaged apps keyed by AUMID |
+| `window.rs` | Foreground identity, AUMID, WinEvent hooks and WTS session notifications |
 | `uia.rs` | UI Automation text, browser URL, private-window detection |
 | `ocr.rs` | Windows Graphics Capture frame + `Windows.Media.Ocr`, in memory only |
 | `input.rs` | Raw Input timings (key-down, clicks); never keys, scancodes or characters |
@@ -15,6 +15,7 @@ spec: [openspec/specs/activity-capture/spec.md](../../../../openspec/specs/activ
 | `disk.rs` | Free space of the capture volume |
 
 Conventions:
+- Pump WinEvents on the thread that installed the hook. Keep the WTS message window on that thread.
 - No permission prompts on Windows; the UI follows native `status.supported`.
 - UIA reads are bounded (node, depth and character caps, 250 ms soft deadline)
   and skip offscreen subtrees, so text stays tied to the filtered document.
