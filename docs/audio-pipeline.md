@@ -473,7 +473,9 @@ With Local selected the client warms the model on startup and selection.
 After one hour without a completed warm or transcription, one idle task
 stops and reaps the helper under the same lock that serializes requests.
 A dictation take or a recording (including startup and finalization)
-defers release. Starting capture requests a background warm. A transcription
+restarts the full idle window when capture ends, so queued audio can still
+use the loaded model. Starting capture warms in the background or renews
+the idle deadline of the resident model without reloading it. A transcription
 can also load on demand and waits for any pending load. Errors stay local.
 The client logs model, reason, load_ms and idle releases without filenames,
 audio or transcripts. Debug builds alone accept CLOVY_LOCAL_MODEL_IDLE_SECS

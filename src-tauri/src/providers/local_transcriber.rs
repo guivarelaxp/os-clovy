@@ -279,6 +279,7 @@ impl LocalTranscriber {
     async fn reap_idle(self: Arc<Self>, active: impl Fn() -> bool) {
         let mut stopped = self.stop.subscribe();
         let mut delay = self.idle;
+        let mut tracking_capture = false;
         while !*stopped.borrow() {
             tokio::select! {
                 _ = stopped.changed() => break,
@@ -286,13 +287,21 @@ impl LocalTranscriber {
             }
             let mut slot = self.process.lock().await;
             delay = self.idle;
-            let Some(process) = slot.as_ref() else {
+            let Some(process) = slot.as_mut() else {
+                tracking_capture = false;
                 continue;
             };
-            if let Some(left) = self.idle.checked_sub(process.last_activity.elapsed()) {
+            let capturing = active();
+            // Start a full idle window when capture ends. Finalizing the audio
+            // and queuing transcription can take longer than a capture poll.
+            if capturing || tracking_capture {
+                process.last_activity = tokio::time::Instant::now();
+                tracking_capture = capturing;
+                if capturing {
+                    delay = self.idle.min(Duration::from_millis(500));
+                }
+            } else if let Some(left) = self.idle.checked_sub(process.last_activity.elapsed()) {
                 delay = left;
-            } else if active() {
-                delay = self.idle.min(Duration::from_millis(500));
             } else if let Some(process) = slot.take() {
                 let id = process.model_id;
                 process.stop().await;
@@ -305,10 +314,8 @@ impl LocalTranscriber {
     }
 
     async fn ensure_warm(&self, model: &LocalSelection) -> Result<(), AppError> {
-        if self.selected() == Some(model.id) && self.process.lock().await.is_none() {
-            self.call(model, None, "capture").await?;
-        }
-        Ok(())
+        // A warm call also renews a resident model without sending another load.
+        self.call(model, None, "capture").await.map(|_| ())
     }
 
     #[cfg(all(test, unix))]
@@ -581,6 +588,67 @@ done"#;
                 "transcribe",
                 "load"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn long_capture_keeps_the_same_process_until_delayed_transcription() {
+        let (dir, mut client) = fake(GOOD, Duration::from_secs(3));
+        client.idle = Duration::from_secs(2);
+        let client = Arc::new(client);
+        let model = LocalSelection::fixture("/model", LocalModelId::ParakeetUltra);
+        let gate = Arc::new(crate::update_gate::UpdateGate::new());
+        let recording = gate.begin_recording_start().unwrap();
+        client.ensure_warm(&model).await.unwrap();
+
+        let checked = Arc::new(tokio::sync::Notify::new());
+        let observed = checked.clone();
+        let held = gate.clone();
+        let task = tokio::spawn(client.clone().reap_idle(move || {
+            let active = held.capture_active(|| false);
+            if active {
+                observed.notify_one();
+            }
+            active
+        }));
+        tokio::time::timeout(Duration::from_secs(5), checked.notified())
+            .await
+            .expect("the idle deadline must pass during recording");
+        drop(recording);
+        // Finalizing and queuing the audio can take longer than one capture poll.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        client
+            .transcribe(&model, Path::new("take.wav"), Some("pt"))
+            .await
+            .unwrap();
+        client.shutdown().await;
+        task.await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("pids"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn capture_start_renews_a_resident_process_without_another_load() {
+        let (dir, client) = fake(GOOD, Duration::from_secs(3));
+        let model = LocalSelection::fixture("/model", LocalModelId::ParakeetUltra);
+        client.warm(&model).await.unwrap();
+        let before = client.process.lock().await.as_ref().unwrap().last_activity;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        client.ensure_warm(&model).await.unwrap();
+        let after = client.process.lock().await.as_ref().unwrap().last_activity;
+        client.shutdown().await;
+        assert!(after > before);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("requests"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
         );
     }
 

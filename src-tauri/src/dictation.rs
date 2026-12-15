@@ -14958,7 +14958,6 @@ mod tests {
             let mut settings = crate::providers::default_settings_for_tests();
             settings.transcription_provider = "local".into();
             settings.transcription_model = "parakeet-ultra".into();
-            crate::providers::local_transcriber::ensure_warm();
             state.remember_admitted_settings(id, settings);
             // The helper acknowledges later, while the current selection is Groq.
             let take = if missing_started {
