@@ -2735,6 +2735,7 @@ function ModelRow({
                 popoverRef={popoverRef}
                 searchRef={searchRef}
                 className="settings-model-popover"
+                detailClassName="settings-model-detail"
                 ariaLabel={t("settings.models.chooseAria", { model: modelLabel })}
                 onFlyoutChange={onFlyoutChange}
                 onSearchChange={onSearchChange}

@@ -79,6 +79,11 @@ it.each(["en", "pt-BR"] as const)("distinguishes long names in %s", async (local
   expect(panel.style.getPropertyValue("--model-max-height")).toBe("480px");
   for (const name of names)
     expect(within(panel).getByRole("option", { name })).toHaveTextContent(name);
+  // The detail card is portaled to the body, outside the settings panel.
+  fireEvent.focus(within(panel).getByRole("option", { name: names[1] }));
+  const card = document.querySelector(".agent-composer-model-hovercard");
+  expect(card).toHaveClass("settings-model-detail");
+  expect(card?.querySelector(".agent-composer-model-detail-name")).toHaveTextContent(names[1]);
   vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(500, 600, 340, 40));
   fireEvent.scroll(document);
   expect(panel).toHaveAttribute("data-side", "top");

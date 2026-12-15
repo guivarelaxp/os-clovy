@@ -61,6 +61,7 @@ export function ModelPickerPopover({
   popoverRef,
   searchRef,
   className,
+  detailClassName,
   placement,
   title: titleProp,
   ariaLabel: ariaLabelProp,
@@ -81,6 +82,7 @@ export function ModelPickerPopover({
   popoverRef: RefObject<HTMLDivElement>;
   searchRef: RefObject<HTMLInputElement>;
   className?: string;
+  detailClassName?: string;
   placement?: { side: "top" | "bottom"; style: React.CSSProperties };
   title?: string;
   ariaLabel?: string;
@@ -100,6 +102,13 @@ export function ModelPickerPopover({
   onSelect: (modelId: string) => void;
 }) {
   const t = useT();
+  const detailClasses = [
+    "agent-composer-model-hovercard",
+    "agent-composer-model-detail",
+    detailClassName,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const modeLabels = MODE_LABEL_KEYS[mode];
   const title = titleProp ?? t("settingsPanels.picker.suggested");
   const ariaLabel = ariaLabelProp ?? t(modeLabels.choose);
@@ -762,7 +771,7 @@ export function ModelPickerPopover({
             // .agent-composer-model-detail for the card's own surface styles.
             <div
               ref={flyoutRef}
-              className="agent-composer-model-hovercard agent-composer-model-detail"
+              className={detailClasses}
               data-side={detailPos?.side ?? "left"}
               onPointerEnter={cancelHoverIntent}
               // Hidden for the one commit before the layout effect measures the
@@ -803,7 +812,7 @@ export function ModelPickerPopover({
             // Portaled alongside the detail card, for the same reason.
             <div
               ref={hovercardRef}
-              className="agent-composer-model-hovercard agent-composer-model-detail"
+              className={detailClasses}
               data-side={catalogHover.side}
               onPointerEnter={cancelCatalogClose}
               style={

@@ -10817,6 +10817,7 @@ button.memory-project:hover {
 }
 
 .settings-model-popover .agent-composer-model-row-name,
+.settings-model-detail .agent-composer-model-detail-name > span:first-child,
 .model-summary-hovercard .agent-composer-model-detail-name > span:first-child {
   white-space: normal;
   overflow-wrap: anywhere;
