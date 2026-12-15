@@ -175,9 +175,8 @@ enum Engine {
         let models: AsrModels
         switch id {
         case .cohereNano:
-            let weights = directory.appendingPathComponent("f16", isDirectory: true)
             let loaded = try await CoherePipeline.loadModels(
-                encoderDir: weights, decoderDir: weights, vocabDir: weights,
+                encoderDir: directory, decoderDir: directory, vocabDir: directory,
                 model: .transcribe2Nano, decoderVariant: .v4, wordTimestamps: true
             )
             guard loaded.alignment != nil else {

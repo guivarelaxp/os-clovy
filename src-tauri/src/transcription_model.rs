@@ -117,6 +117,7 @@ impl CancellationToken {
 pub struct TranscriptionModel {
     dir: PathBuf,
     manifest: Manifest,
+    legacy: Option<Manifest>,
     state: Mutex<ModelState>,
     installation: Mutex<Option<Installation>>,
     operation: tokio::sync::Mutex<()>,
@@ -144,10 +145,13 @@ struct ModelUseState {
     removing: bool,
 }
 
-pub struct ModelUse(Arc<TranscriptionModel>);
+pub struct ModelUse {
+    model: Arc<TranscriptionModel>,
+    pub(crate) directory: PathBuf,
+}
 impl Drop for ModelUse {
     fn drop(&mut self) {
-        lock(&self.0.use_state).readers -= 1;
+        lock(&self.model.use_state).readers -= 1;
     }
 }
 
@@ -166,17 +170,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl TranscriptionModel {
     pub fn new(dir: PathBuf, manifest: Manifest) -> Self {
+        Self::with_legacy(dir, manifest, None)
+    }
+
+    fn with_legacy(dir: PathBuf, manifest: Manifest, legacy: Option<Manifest>) -> Self {
         // The receipt check is metadata-only, so persisted Local selection is usable
         // before the startup worker runs. Missing/stale receipts still need its hash check.
         let state = if marker_matches(&dir, &manifest) {
             ModelState::Ready {
                 bytes: manifest.total_bytes,
             }
+        } else if let Some(old) = legacy.as_ref().filter(|old| marker_matches(&dir, old)) {
+            ModelState::Ready {
+                bytes: old.total_bytes,
+            }
         } else {
             ModelState::Absent
         };
         Self {
             dir,
+            legacy,
             manifest,
             state: Mutex::new(state),
             installation: Mutex::new(None),
@@ -196,49 +209,75 @@ impl TranscriptionModel {
         }
         let dir = self.dir.clone();
         let manifest = self.manifest.clone();
-        let ready = tokio::task::spawn_blocking(move || installed(&dir, &manifest))
-            .await
-            .unwrap_or(false);
+        let legacy = self.legacy.clone();
+        let ready = tokio::task::spawn_blocking(move || {
+            if installed(&dir, &manifest) {
+                Some(manifest.total_bytes)
+            } else {
+                legacy
+                    .filter(|old| installed(&dir, old))
+                    .map(|old| old.total_bytes)
+            }
+        })
+        .await
+        .unwrap_or_default();
         if lock(&self.use_state).removing {
             return;
         }
         self.publish(
-            if ready {
-                ModelState::Ready {
-                    bytes: self.manifest.total_bytes,
-                }
-            } else {
-                ModelState::Absent
-            },
+            ready.map_or(ModelState::Absent, |bytes| ModelState::Ready { bytes }),
             &progress,
         );
-        if ready {
+        if ready.is_some() {
             on_ready();
         }
     }
     pub fn directory(&self) -> &std::path::Path {
         &self.dir
     }
+    // Check the old receipt first. Atomic replacement can only move from
+    // F16 to Q8 during an acquisition, never in the opposite direction.
+    fn receipt(&self) -> Option<&Manifest> {
+        self.legacy
+            .as_ref()
+            .filter(|old| marker_matches(&self.dir, old))
+            .or_else(|| marker_matches(&self.dir, &self.manifest).then_some(&self.manifest))
+    }
+
     pub fn state(&self) -> ModelState {
         if lock(&self.use_state).removing {
             return ModelState::Absent;
         }
         let state = lock(&self.state).clone();
-        if matches!(state, ModelState::Ready { .. }) && !marker_matches(&self.dir, &self.manifest) {
-            return ModelState::Absent;
+        if matches!(state, ModelState::Ready { .. }) {
+            return self
+                .receipt()
+                .map_or(ModelState::Absent, |active| ModelState::Ready {
+                    bytes: active.total_bytes,
+                });
         }
         state
     }
     fn acquire(self: &Arc<Self>) -> Option<Arc<ModelUse>> {
         let mut state = lock(&self.use_state);
-        if state.removing
-            || !matches!(*lock(&self.state), ModelState::Ready { .. })
-            || !marker_matches(&self.dir, &self.manifest)
-        {
+        if state.removing || !matches!(*lock(&self.state), ModelState::Ready { .. }) {
             return None;
         }
+        let active = self.receipt()?;
+        let directory = if self.legacy.is_some() {
+            self.dir.join(if active == &self.manifest {
+                "q8"
+            } else {
+                "f16"
+            })
+        } else {
+            self.dir.clone()
+        };
         state.readers += 1;
-        Some(Arc::new(ModelUse(self.clone())))
+        Some(Arc::new(ModelUse {
+            model: self.clone(),
+            directory,
+        }))
     }
     pub fn begin_removal(&self) -> Result<RemovalGuard<'_>, AppError> {
         let mut state = lock(&self.use_state);
@@ -267,6 +306,15 @@ impl TranscriptionModel {
         base: &str,
         progress: impl Fn(ModelState) + Send + Sync,
     ) -> Result<(), String> {
+        self.install_internal(base, progress, false).await
+    }
+
+    async fn install_internal(
+        &self,
+        base: &str,
+        progress: impl Fn(ModelState) + Send + Sync,
+        upgrade_only: bool,
+    ) -> InstallResult {
         let (producer, mut result) = {
             let mut active = lock(&self.installation);
             if let Some(existing) = active.as_ref() {
@@ -294,7 +342,9 @@ impl TranscriptionModel {
                 .clone();
         };
         let _operation = self.operation.lock().await;
-        if lock(&self.use_state).removing {
+        // A removal can finish between the startup scan and this lock.
+        let removing = lock(&self.use_state).removing;
+        if removing || (upgrade_only && !matches!(self.state(), ModelState::Ready { .. })) {
             token.cancel();
         }
         let result = self.install_owned(base, &progress, &token).await;
@@ -312,6 +362,18 @@ impl TranscriptionModel {
             return Ok(());
         }
         if matches!(self.state(), ModelState::Ready { .. }) {
+            if let Some(old) = self.legacy.as_ref() {
+                // Keep the old receipt and Ready state on every failure path.
+                if marker_matches(&self.dir, old) {
+                    self.download(base, progress, token, Some(old)).await?;
+                }
+                if !token.is_cancelled() {
+                    if self.cleanup_legacy().await.is_err() {
+                        tracing::warn!("Deferred old Nano files cleanup");
+                    }
+                    self.publish(self.state(), progress);
+                }
+            }
             return Ok(());
         }
         self.publish(
@@ -323,7 +385,7 @@ impl TranscriptionModel {
         );
         // Only network waits are interrupted. Dropping Tokio filesystem operations
         // can leave blocking writes running after the operation lock is released.
-        let result = self.download(base, progress, token).await;
+        let result = self.download(base, progress, token, None).await;
         let result = if token.is_cancelled() {
             Ok(false)
         } else {
@@ -351,6 +413,7 @@ impl TranscriptionModel {
         base: &str,
         progress: &impl Fn(ModelState),
         token: &CancellationToken,
+        upgrade: Option<&Manifest>,
     ) -> Result<(), String> {
         use futures_util::StreamExt;
         use sha2::{Digest, Sha256};
@@ -368,6 +431,21 @@ impl TranscriptionModel {
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| e.to_string())?;
+        let notify = |received| {
+            if let Some(old) = upgrade {
+                progress(ModelState::Ready {
+                    bytes: old.total_bytes,
+                });
+            } else {
+                self.publish(
+                    ModelState::Downloading {
+                        received,
+                        total: self.manifest.total_bytes,
+                    },
+                    progress,
+                );
+            }
+        };
         let mut completed = 0;
         for file in &self.manifest.files {
             if token.is_cancelled() {
@@ -376,19 +454,35 @@ impl TranscriptionModel {
             let destination = managed_path(&self.dir, &file.path)?;
             if verified_during_install(&destination, file, token).await? {
                 completed += file.bytes;
-                self.publish(
-                    ModelState::Downloading {
-                        received: completed,
-                        total: self.manifest.total_bytes,
-                    },
-                    progress,
-                );
+                notify(completed);
                 continue;
             }
             let parent = destination.parent().ok_or("invalid model path")?;
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| e.to_string())?;
+            if let Some(old) = upgrade.and_then(|m| {
+                m.files
+                    .iter()
+                    .find(|old| old.bytes == file.bytes && old.sha256 == file.sha256)
+            }) {
+                let source = managed_path(&self.dir, &old.path)?;
+                // Never overwrite or truncate a link to the live weights.
+                if tokio::fs::hard_link(&source, &destination).await.is_err() {
+                    let temporary =
+                        tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+                    tokio::fs::copy(&source, temporary.path())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    temporary.persist(&destination).map_err(|e| e.to_string())?;
+                }
+                if !verified_during_install(&destination, file, token).await? {
+                    return Err(format!("checksum: {}", file.path));
+                }
+                completed += file.bytes;
+                notify(completed);
+                continue;
+            }
             let part_path = format!("{}.part", file.path);
             let part = managed_path(&self.dir, &part_path)?;
             let mut offset = tokio::fs::metadata(&part)
@@ -402,13 +496,7 @@ impl TranscriptionModel {
                     .await
                     .map_err(|e| e.to_string())?;
                 completed += file.bytes;
-                self.publish(
-                    ModelState::Downloading {
-                        received: completed,
-                        total: self.manifest.total_bytes,
-                    },
-                    progress,
-                );
+                notify(completed);
                 continue;
             }
             if offset >= file.bytes {
@@ -496,13 +584,7 @@ impl TranscriptionModel {
                         now.duration_since(last) >= std::time::Duration::from_millis(100)
                     })
                 {
-                    self.publish(
-                        ModelState::Downloading {
-                            received: completed + received,
-                            total: self.manifest.total_bytes,
-                        },
-                        progress,
-                    );
+                    notify(completed + received);
                     last_progress = Some(now);
                 }
                 if token.is_cancelled() {
@@ -523,6 +605,9 @@ impl TranscriptionModel {
             .map_err(|e| e.to_string())?;
             completed += file.bytes;
         }
+        if token.is_cancelled() {
+            return Ok(());
+        }
         write_marker(&self.dir, &self.manifest).map_err(|e| e.to_string())
     }
     pub async fn remove_files(&self, _removal: &RemovalGuard<'_>) -> Result<(), String> {
@@ -530,19 +615,55 @@ impl TranscriptionModel {
         let result = self.remove_owned_files().await;
         // The command reports removal errors separately. Keep an intact
         // installation ready if deletion was rejected before any files changed.
-        *lock(&self.state) = if result.is_err() && marker_matches(&self.dir, &self.manifest) {
-            ModelState::Ready {
-                bytes: self.manifest.total_bytes,
-            }
+        *lock(&self.state) = if result.is_err() {
+            self.receipt()
+                .map_or(ModelState::Absent, |active| ModelState::Ready {
+                    bytes: active.total_bytes,
+                })
         } else {
             ModelState::Absent
         };
         result
     }
 
+    // Called under the installation lock after publishing Q8. Existing
+    // leases may still need F16. New leases can only point at Q8.
+    async fn cleanup_legacy(&self) -> Result<(), String> {
+        let Some(old) = self.legacy.as_ref() else {
+            return Ok(());
+        };
+        if !marker_matches(&self.dir, &self.manifest) || lock(&self.use_state).readers > 0 {
+            return Ok(());
+        }
+        crate::providers::local_transcriber::unload(
+            LocalModelId::CohereTranscribe2Nano,
+            &self.dir.join("f16"),
+        )
+        .await;
+        self.delete_files(Vec::new(), old.files.iter()).await
+    }
+
+    fn all_files(&self) -> impl Iterator<Item = &ModelFile> {
+        self.manifest
+            .files
+            .iter()
+            .chain(self.legacy.iter().flat_map(|m| m.files.iter()))
+    }
+
     async fn remove_owned_files(&self) -> Result<(), String> {
-        let mut paths = vec![managed_path(&self.dir, "installed.json")?];
-        for file in &self.manifest.files {
+        self.delete_files(
+            vec![managed_path(&self.dir, "installed.json")?],
+            self.all_files(),
+        )
+        .await
+    }
+
+    async fn delete_files<'a>(
+        &self,
+        mut paths: Vec<PathBuf>,
+        files: impl Iterator<Item = &'a ModelFile>,
+    ) -> Result<(), String> {
+        for file in files {
             paths.push(managed_path(&self.dir, &file.path)?);
             paths.push(managed_path(&self.dir, &format!("{}.part", file.path))?);
         }
@@ -761,9 +882,21 @@ pub fn setup(app: &mut tauri::App) -> Result<(), tauri::Error> {
             .into_iter()
             .map(|id| {
                 let (directory, manifest) = pinned_model(id);
+                let legacy = (id == LocalModelId::CohereTranscribe2Nano).then(|| {
+                    let prior: Manifest = serde_json::from_str(include_str!(
+                        "../resources/local-transcriber-model-cohere-nano-f16.json"
+                    ))
+                    .expect("pinned Nano F16 manifest");
+                    assert!(prior.validate());
+                    prior
+                });
                 (
                     id,
-                    Arc::new(TranscriptionModel::new(root.join(directory), manifest)),
+                    Arc::new(TranscriptionModel::with_legacy(
+                        root.join(directory),
+                        manifest,
+                        legacy,
+                    )),
                 )
             })
             .collect()
@@ -790,6 +923,25 @@ pub fn setup(app: &mut tauri::App) -> Result<(), tauri::Error> {
                 )
                 .await;
         }
+        let id = LocalModelId::CohereTranscribe2Nano;
+        let nano = &models[&id];
+        if matches!(nano.state(), ModelState::Ready { .. }) && nano.dir.join("f16").exists() {
+            if nano
+                .install_internal(
+                    &nano.manifest.base_url(),
+                    |state| {
+                        let _ = app.emit(MODEL_STATE_EVENT, nano.status(id, state));
+                    },
+                    true,
+                )
+                .await
+                .is_ok()
+            {
+                crate::providers::local_transcriber::selection_changed();
+            } else {
+                tracing::warn!("Nano upgrade deferred until next startup");
+            }
+        }
     });
     Ok(())
 }
@@ -814,15 +966,16 @@ impl TranscriptionModel {
     }
 
     fn installed_bytes(&self) -> u64 {
-        self.manifest
-            .files
-            .iter()
+        use std::os::unix::fs::MetadataExt;
+        let mut counted = std::collections::HashSet::new();
+        self.all_files()
             .map(|file| {
-                let bytes = |relative: &str| {
+                let mut bytes = |relative: &str| {
                     managed_path(&self.dir, relative)
                         .ok()
                         .and_then(|path| std::fs::symlink_metadata(path).ok())
                         .filter(std::fs::Metadata::is_file)
+                        .filter(|m| counted.insert((m.dev(), m.ino())))
                         .map_or(0, |metadata| metadata.len())
                 };
                 bytes(&file.path) + bytes(&format!("{}.part", file.path))
@@ -860,9 +1013,8 @@ pub fn snapshots() -> Vec<ModelStatus> {
         .collect()
 }
 
-pub fn acquire(id: LocalModelId) -> Option<(PathBuf, Arc<ModelUse>)> {
-    let model = runtime(id).ok()?;
-    Some((model.dir.clone(), model.acquire()?))
+pub fn acquire(id: LocalModelId) -> Option<Arc<ModelUse>> {
+    runtime(id).ok()?.acquire()
 }
 
 #[cfg(test)]

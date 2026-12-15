@@ -426,7 +426,7 @@ The management list can install without changing the active model.
 | Parakeet Ultra | `parakeet-ultra` | 14 | 632,162,964 |
 | Fluid Speech Pro | `fluid-speech-pro` | 15 | 652,304,885 |
 | Phonon-2.5 | `phonon-2.5` | 15 | 289,793,778 |
-| Cohere Transcribe 2 Nano | `cohere-transcribe-2.0-nano` | 14 | 942,511,868 |
+| Cohere Transcribe 2 Nano | `cohere-transcribe-2.0-nano` | 14 | 585,262,001 |
 
 Each model has a fixed directory under `app_paths::app_data_dir()/models/`.
 The existing `parakeet-ultra-coreml` directory and verified receipt are reused.
@@ -447,13 +447,25 @@ no shared download or tokenizer caches. Core ML owns its system-managed caches.
 
 Fluid Inference publishes the Apache-2.0 Core ML conversion of
 [Cohere Transcribe 2 Nano](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml/tree/79acae34e5ca9a7f6c21615788db8fd67305423e).
-The installer stores 17 files in `cohere-transcribe-2.0-nano-coreml/f16/`.
+The installer stores 17 files in `cohere-transcribe-2.0-nano-coreml/q8/`.
 These include the compiled v3 encoder, v4 cache-external decoder, alignment
 head, `alignment_tokenizer.json` and `vocab.json`. File lengths, resume offsets
 and totals use 64-bit counters. To reproduce the manifest, run
 `node scripts/pin-local-transcriber-model.mjs cohere-transcribe-2.0-nano`.
 The script reads LFS SHA-256 values from the pinned tree and verifies the
 Git object IDs of small blobs before hashing them.
+
+New Nano installs use Q8 only. The previous manifest
+`local-transcriber-model-cohere-nano-f16.json` identifies existing F16
+installations and the files eligible for cleanup. On startup an intact
+F16 installation remains ready while the installer links or copies
+12 identical files and downloads the remaining 361,259,104 bytes. It
+verifies SHA-256 before atomically replacing the receipt. A failed upgrade
+keeps F16 available and resumes on the next launch. Each transcription
+leases its original directory. After the switch, new requests use Q8
+and the selected model warms again. Cleanup skips files still in use
+and retries on the next launch. Manual removal cancels the transfer
+and removes files from both manifests. Disk usage counts hard links once.
 
 ### Offline helper
 
@@ -482,7 +494,7 @@ loader that fails locally when its files are missing or invalid.
 [WhisperKit v1.1.1](https://github.com/argmaxinc/argmax-oss-swift/releases/tag/v1.1.1)
 
 For Nano, `CoherePipeline.loadModels` loads the encoder, decoder and vocabulary
-from the same `f16` directory, with an explicit `.transcribe2Nano`
+from the weights directory supplied by Rust, with an explicit `.transcribe2Nano`
 checkpoint and required word alignment. FluidAudio converts the audio to
 mono 16 kHz samples. `transcribeLong` uses verbatim mode, stitches 35-second
 windows for Portuguese and skips silent windows. Supported language hints

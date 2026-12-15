@@ -16,11 +16,11 @@ const revision = nano
 const suffix = nano ? "-cohere-nano" : "";
 const components = nano
   ? [
-      "f16/cohere_encoder_v3.mlmodelc/",
-      "f16/cohere_decoder_cache_external_v4.mlmodelc/",
-      "f16/cohere_alignment_head.mlmodelc/",
-      "f16/alignment_tokenizer.json",
-      "f16/vocab.json",
+      "q8/cohere_encoder_v3.mlmodelc/",
+      "q8/cohere_decoder_cache_external_v4.mlmodelc/",
+      "q8/cohere_alignment_head.mlmodelc/",
+      "q8/alignment_tokenizer.json",
+      "q8/vocab.json",
     ]
   : [
       "Preprocessor.mlmodelc/",
@@ -71,8 +71,8 @@ const manifest = {
   total_bytes: files.reduce((sum, file) => sum + file.bytes, 0),
   files,
 };
-if (nano && (files.length !== 17 || manifest.total_bytes !== 942_511_868)) {
-  throw new Error(`Unexpected f16 package for ${model}`);
+if (nano && (files.length !== 17 || manifest.total_bytes !== 585_262_001)) {
+  throw new Error(`Unexpected q8 package for ${model}`);
 }
 writeFileSync(
   path.join(root, `src-tauri/resources/local-transcriber-model${suffix}.json`),

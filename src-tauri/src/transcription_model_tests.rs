@@ -607,19 +607,39 @@ async fn cancellation_interrupts_stalled_response_headers_and_body() {
 }
 
 #[test]
-fn nano_pin_uses_exact_f16_files_and_reports_download_progress() {
+fn nano_pin_uses_exact_q8_files_and_reports_download_progress() {
     let raw = "cohere-transcribe-2.0-nano";
     let revision = "79acae34e5ca9a7f6c21615788db8fd67305423e";
-    let total = 942_511_868;
+    let total = 585_262_001;
     let id = LocalModelId::parse(raw).unwrap();
     let (directory, manifest) = pinned_model(id);
     assert_eq!(directory, format!("{raw}-coreml"));
     assert_eq!(manifest.repository, format!("FluidInference/{directory}"));
     assert_eq!(manifest.revision, revision);
     assert_eq!(manifest.total_bytes, total);
+    let prior: Manifest = serde_json::from_str(include_str!(
+        "../resources/local-transcriber-model-cohere-nano-f16.json"
+    ))
+    .unwrap();
+    assert!(prior.validate());
+    assert_eq!(prior.revision, revision);
+    assert_eq!(prior.total_bytes, 942_511_868);
+    let changed: Vec<_> = manifest
+        .files
+        .iter()
+        .filter(|file| {
+            !prior
+                .files
+                .iter()
+                .any(|old| old.bytes == file.bytes && old.sha256 == file.sha256)
+        })
+        .collect();
+    assert_eq!(changed.len(), 5);
+    assert_eq!(changed.iter().map(|f| f.bytes).sum::<u64>(), 361_259_104);
+
     let mut paths = vec![
-        "f16/vocab.json".to_string(),
-        "f16/alignment_tokenizer.json".to_string(),
+        "q8/vocab.json".to_string(),
+        "q8/alignment_tokenizer.json".to_string(),
     ];
     for component in [
         "cohere_encoder_v3",
@@ -633,7 +653,7 @@ fn nano_pin_uses_exact_f16_files_and_reports_download_progress() {
             "model.mil",
             "weights/weight.bin",
         ] {
-            paths.push(format!("f16/{component}.mlmodelc/{file}"));
+            paths.push(format!("q8/{component}.mlmodelc/{file}"));
         }
     }
     assert_eq!(manifest.files.len(), paths.len());
@@ -669,8 +689,8 @@ async fn nano_resume_checksum_and_removal_keep_ultra_ready() {
     let mut fixture = manifest();
     fixture.repository = pin.repository;
     fixture.revision = pin.revision;
-    fixture.files[0].path = "f16/cohere_encoder_v3.mlmodelc/model.mil".into();
-    fixture.files[1].path = "f16/vocab.json".into();
+    fixture.files[0].path = "q8/cohere_encoder_v3.mlmodelc/model.mil".into();
+    fixture.files[1].path = "q8/vocab.json".into();
     let nano = Arc::new(TranscriptionModel::new(
         root.path().join(directory),
         fixture,
@@ -681,11 +701,11 @@ async fn nano_resume_checksum_and_removal_keep_ultra_ready() {
     let bad = server(true, false).await;
     let part = nano
         .dir
-        .join("f16/cohere_encoder_v3.mlmodelc/model.mil.part");
+        .join("q8/cohere_encoder_v3.mlmodelc/model.mil.part");
     std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     std::fs::write(&part, b"enc").unwrap();
     let error = nano.install(&bad.url, |_| {}).await.unwrap_err();
-    assert!(error.contains("checksum: f16/vocab.json"));
+    assert!(error.contains("checksum: q8/vocab.json"));
     assert!(lock(&bad.seen)[0]
         .to_lowercase()
         .contains("range: bytes=3-"));
@@ -698,4 +718,135 @@ async fn nano_resume_checksum_and_removal_keep_ultra_ready() {
     nano.remove().await.unwrap();
     assert!(!nano.dir.exists());
     assert!(ultra.acquire().is_some());
+}
+fn nano_fixture(dir: &Path, with_legacy: bool) -> Arc<TranscriptionModel> {
+    let mut q8 = manifest();
+    for file in &mut q8.files {
+        file.path = format!("q8/{}", file.path);
+    }
+    let mut prior = q8.clone();
+    for file in &mut prior.files {
+        file.path = file.path.replace("q8/", "f16/");
+    }
+    prior.files[1].sha256 = format!("{:x}", Sha256::digest(b"oldweights"));
+    if with_legacy {
+        std::fs::create_dir_all(dir.join("f16/Encoder.mlmodelc")).unwrap();
+        std::fs::write(dir.join(&prior.files[0].path), b"encoder").unwrap();
+        std::fs::write(dir.join(&prior.files[1].path), b"oldweights").unwrap();
+        write_marker(dir, &prior).unwrap();
+    }
+    Arc::new(TranscriptionModel::with_legacy(
+        dir.to_owned(),
+        q8,
+        Some(prior),
+    ))
+}
+
+#[tokio::test]
+async fn nano_fresh_download_and_reopen_only_q8() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let model = nano_fixture(dir, false);
+    assert_eq!(model.state(), ModelState::Absent);
+    let http = server(false, false).await;
+    model.install(&http.url, |_| {}).await.unwrap();
+    let requests = lock(&http.seen);
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| r.starts_with("GET /q8/")));
+    assert!(!dir.join("f16").exists());
+    assert_eq!(
+        nano_fixture(dir, false).acquire().unwrap().directory,
+        dir.join("q8")
+    );
+}
+
+#[tokio::test]
+async fn nano_migrates_without_interrupting_a_reader_and_defers_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let model = nano_fixture(dir, true);
+    let lease = model.acquire().unwrap();
+    assert_eq!(lease.directory, dir.join("f16"));
+    let http = server(false, false).await;
+    model
+        .install(&http.url, |state| {
+            assert!(matches!(state, ModelState::Ready { .. }))
+        })
+        .await
+        .unwrap();
+    assert_eq!(lock(&http.seen).len(), 1);
+    assert!(lock(&http.seen)[0].starts_with("GET /q8/parakeet_vocab.json"));
+    assert!(marker_matches(dir, &model.manifest));
+    assert_eq!(model.acquire().unwrap().directory, dir.join("q8"));
+    assert!(dir.join("f16/parakeet_vocab.json").exists());
+    drop(lease);
+    let reopened = nano_fixture(dir, false);
+    reopened.cleanup_legacy().await.unwrap();
+    assert!(!dir.join("f16").exists());
+    assert_eq!(reopened.installed_bytes(), 17);
+}
+
+#[tokio::test]
+async fn nano_corrupt_download_keeps_old_receipt_and_resumes_after_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let model = nano_fixture(dir, true);
+    let bad = server(true, false).await;
+    assert!(model
+        .install(&bad.url, |state| assert!(matches!(
+            state,
+            ModelState::Ready { .. }
+        )))
+        .await
+        .is_err());
+    assert_eq!(model.acquire().unwrap().directory, dir.join("f16"));
+    assert!(dir.join("q8/Encoder.mlmodelc/model.mil").exists());
+    std::fs::write(dir.join("q8/parakeet_vocab.json.part"), b"voca").unwrap();
+    let reopened = nano_fixture(dir, false);
+    reopened.refresh_from_disk(|_| {}, || {}).await;
+    assert_eq!(reopened.acquire().unwrap().directory, dir.join("f16"));
+    let http = server(false, false).await;
+    reopened.install(&http.url, |_| {}).await.unwrap();
+    assert_eq!(lock(&http.seen).len(), 1);
+    assert!(lock(&http.seen)[0]
+        .to_lowercase()
+        .contains("range: bytes=4-"));
+    assert_eq!(reopened.acquire().unwrap().directory, dir.join("q8"));
+    assert!(!dir.join("f16").exists());
+}
+
+#[tokio::test]
+async fn nano_removal_during_upgrade_cancels_and_removes_both_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let model = nano_fixture(dir, true);
+    let http = server(false, true).await;
+    let install = model.install(&http.url, |_| {});
+    let removal = async {
+        while lock(&http.seen).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(matches!(model.state(), ModelState::Ready { .. }));
+        model.remove().await.unwrap();
+    };
+    let (result, _) = tokio::join!(install, removal);
+    result.unwrap();
+    for file in ["installed.json", "f16", "q8"] {
+        assert!(!dir.join(file).exists());
+    }
+    assert_eq!(model.state(), ModelState::Absent);
+}
+
+#[tokio::test]
+async fn nano_queued_upgrade_cannot_reinstall_a_removed_model() {
+    let root = tempfile::tempdir().unwrap();
+    let model = nano_fixture(root.path(), true);
+    let http = server(false, false).await;
+    model.remove().await.unwrap();
+    model
+        .install_internal(&http.url, |_| {}, true)
+        .await
+        .unwrap();
+    assert!(lock(&http.seen).is_empty());
+    assert_eq!(model.state(), ModelState::Absent);
 }

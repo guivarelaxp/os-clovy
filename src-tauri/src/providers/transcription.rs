@@ -235,10 +235,10 @@ pub fn backend_for_settings(
 pub(crate) fn acquire_local(id: LocalModelId) -> Result<LocalSelection, AppError> {
     require_compatible(id)?;
     #[cfg(target_os = "macos")]
-    if let Some((directory, lease)) = crate::transcription_model::acquire(id) {
+    if let Some(lease) = crate::transcription_model::acquire(id) {
         return Ok(LocalSelection {
             id,
-            directory,
+            directory: lease.directory.clone(),
             _lease: Some(lease),
         });
     }

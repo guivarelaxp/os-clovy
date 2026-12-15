@@ -67,7 +67,8 @@ try {
 
 function run() {
   for (const id of ids) {
-    const directory = path.join(path.resolve(dataDir), "models", localModels[id]);
+    const rootDir = path.join(path.resolve(dataDir), "models", localModels[id]);
+    const directory = id === nano ? path.join(rootDir, "q8") : rootDir;
     assert.ok(installed(id), `Install ${id} in the test profile.`);
     request(id, { op: "load", model_dir: directory });
     request(id, { op: "transcribe", audio_path: fixture, language: "pt" });

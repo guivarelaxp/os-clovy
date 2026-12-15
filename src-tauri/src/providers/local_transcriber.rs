@@ -340,7 +340,7 @@ impl LocalTranscriber {
         let mut slot = self.process.lock().await;
         if slot
             .as_ref()
-            .is_some_and(|process| process.model_id == id && process.model_dir == dir)
+            .is_some_and(|process| process.model_id == id && process.model_dir.starts_with(dir))
         {
             if let Some(process) = slot.take() {
                 process.stop().await;

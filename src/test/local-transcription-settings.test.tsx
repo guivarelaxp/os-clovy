@@ -58,7 +58,7 @@ const nano = {
   minimumMacos: 14,
   modelId: "cohere-transcribe-2.0-nano",
   name: "Cohere Transcribe 2 Nano",
-  downloadBytes: 942_511_868,
+  downloadBytes: 585_262_001,
 };
 
 function ready(entry: LocalTranscriptionModelStatus): LocalTranscriptionModelStatus {
@@ -311,7 +311,7 @@ it("offers only the five local models and manages Nano independently of Ultra", 
     return { switched_to_groq: false };
   });
   render(<Harness />);
-  expect(await screen.findByRole("option", { name: /Nano.*942,5 MB/ })).toBeEnabled();
+  expect(await screen.findByRole("option", { name: /Nano.*585,3 MB/ })).toBeEnabled();
   const model = screen.getByRole("combobox", { name: "Modelo" });
   expect(
     within(model)
@@ -329,7 +329,7 @@ it("offers only the five local models and manages Nano independently of Ultra", 
   await user.click(screen.getByRole("button", { name: `Remover ${nano.name}` }));
   expect(api.remove).toHaveBeenCalledWith(nano.modelId, false);
   expect(model).toHaveValue(ultra.modelId);
-  expect(screen.getByRole("option", { name: /Nano.*942,5 MB/ })).toBeEnabled();
+  expect(screen.getByRole("option", { name: /Nano.*585,3 MB/ })).toBeEnabled();
 });
 
 it("keeps Ultra active through cancellation and verification until Nano is saved", async () => {
@@ -354,10 +354,10 @@ it("keeps Ultra active through cancellation and verification until Nano is saved
   act(() =>
     emit({
       ...nano,
-      status: { state: "downloading", received: 900_000_000, total: nano.downloadBytes },
+      status: { state: "downloading", received: 500_000_000, total: nano.downloadBytes },
     }),
   );
-  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "900000000");
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "500000000");
   expect(screen.getByRole("progressbar")).toHaveAttribute("max", String(nano.downloadBytes));
   await user.click(screen.getByRole("button", { name: `Cancelar download de ${nano.name}` }));
   expect(api.cancel).toHaveBeenCalledWith(nano.modelId);
