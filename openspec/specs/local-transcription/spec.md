@@ -29,7 +29,7 @@ Test: unit (Rust) — sanitização por plataforma; unit (frontend) — linha de
 
 #### Scenario: Instalação opcional do Cohere Transcribe 2 Nano
 - **WHEN** o usuário abre Modelos em macOS 14 ou posterior com Apple Silicon
-- **THEN** a única opção Cohere é o Transcribe 2 Nano, com tamanho de 942.511.868 bytes, estado e ação de gerenciamento
+- **THEN** a única opção Cohere é o Transcribe 2 Nano, na versão quantizada Q8, com tamanho de 585.262.001 bytes, estado e ação de gerenciamento
 - **AND** instalar, interromper, retomar ou remover o Nano preserva os arquivos dos outros modelos. O modelo em uso continua selecionado até a confirmação de uma escolha válida
 - Test: integração de catálogo, configuração e instalação em pastas isoladas, além da interação pelo seletor.
 
@@ -168,8 +168,8 @@ Falha ao iniciar o helper, carregar o modelo escolhido ou transcrever SHALL prod
 
 Test: integration (Rust) — transcritor local falso que falha; unit (frontend) — `note-failure-banner` traduz a frase.
 
-### Requirement: Modelo carregado uma vez por sessão
-O helper local SHALL manter carregado o modelo ativo para reutilizar entre tomadas. Trocar de modelo ou sair de Local MUST liberar o modelo anterior, respeitando operações em andamento. A identidade do modelo e do provedor SHALL ser capturada pela operação para que uma troca nas Configurações não redirecione uma transcrição já iniciada.
+### Requirement: Modelo carregado enquanto em uso
+O helper local SHALL manter carregado o modelo ativo para reutilizar entre tomadas enquanto houver uso. Trocar de modelo ou sair de Local MUST liberar o modelo anterior, respeitando operações em andamento. A identidade do modelo e do provedor SHALL ser capturada pela operação para que uma troca nas Configurações não redirecione uma transcrição já iniciada.
 
 #### Scenario: Segunda tomada
 - **WHEN** o usuário dita duas vezes seguidas com o motor Local
@@ -185,3 +185,66 @@ Test: integration (Rust) — cliente do helper com processo falso contando carga
 - **WHEN** uma transcrição foi iniciada com A e a configuração muda para B
 - **THEN** a operação de A termina com A, sem liberar arquivos ainda em uso nem reutilizar seu resultado como sendo de B
 - Test: integration — helper correlacionado e dois modelos.
+
+### Requirement: Liberação do modelo local após uma hora sem uso
+O helper local SHALL liberar o modelo carregado, encerrando o processo auxiliar, depois de 1 hora sem ditado, gravação ou transcrição. Tomada de ditado, gravação ou transcrição em andamento MUST impedir a liberação, e cada transcrição concluída MUST reiniciar a contagem. A liberação MUST NOT alterar o motor escolhido nem o estado de instalação do modelo.
+
+#### Scenario: Uma hora sem uso
+- **WHEN** o motor é Local e passa 1 hora sem ditado, gravação ou transcrição
+- **THEN** o processo auxiliar é encerrado e a memória do modelo é liberada, e as Configurações continuam mostrando Local escolhido e o modelo "pronto"
+- Test: integration (Rust) — cliente do helper com processo falso e prazo curto injetado; native — memória do auxiliar antes e depois no Mac mini.
+
+#### Scenario: Uso constante
+- **WHEN** o usuário dita ou transcreve em intervalos menores que 1 hora
+- **THEN** o modelo continua carregado e nenhuma tomada espera por recarga
+- Test: integration (Rust) — transcrições repetidas dentro do prazo reiniciam a contagem e o processo é o mesmo.
+
+#### Scenario: Gravação mais longa que o prazo
+- **WHEN** uma gravação ou uma tomada de ditado está em andamento quando o prazo de 1 hora vence
+- **THEN** o modelo não é liberado até a gravação terminar e sua transcrição ser concluída
+- Test: integration (Rust) — atividade registrada segura a liberação; unit — consulta de atividade em andamento.
+
+#### Scenario: App aberto sem uso
+- **WHEN** o app abre com o motor Local escolhido e ninguém dita, grava ou transcreve por 1 hora
+- **THEN** o modelo carregado na abertura é liberado ao fim desse prazo
+- Test: integration (Rust) — contagem iniciada pela carga de abertura.
+
+### Requirement: Recarga do modelo local no primeiro uso depois da liberação
+Depois da liberação por ociosidade, iniciar um ditado ou uma gravação SHALL recarregar o modelo em segundo plano, e uma transcrição pedida antes do fim da carga MUST esperar por ela, sem erro e sem trocar de provedor.
+
+#### Scenario: Primeiro uso depois da liberação
+- **WHEN** o modelo foi liberado por ociosidade e o usuário inicia um ditado ou uma gravação
+- **THEN** a carga começa ao iniciar a captura, a transcrição espera a carga terminar se for pedida antes, e o texto é entregue pelo mesmo modelo local, sem erro e sem requisição a provedor remoto
+- Test: integration (Rust) — após a liberação, o início da captura envia a carga antes de qualquer transcrição, e uma transcrição sem aquecimento prévio também carrega e conclui.
+
+### Requirement: Troca automática do Cohere Nano instalado pela versão quantizada
+Uma instalação íntegra do Cohere Transcribe 2 Nano na versão anterior (F16, 942.511.868 bytes) SHALL continuar pronta e utilizável depois de atualizar o app, e o app SHALL trocá-la pela versão Q8 em segundo plano, sem ação do usuário. A troca SHALL reaproveitar do disco os arquivos idênticos entre as duas versões, baixar somente os que mudam e verificar o SHA-256 de todos antes de usar a versão nova.
+
+#### Scenario: Atualização com o Nano instalado
+- **WHEN** o app atualizado abre e encontra o Nano F16 íntegro
+- **THEN** o Nano aparece "pronto" e transcreve normalmente com a versão anterior enquanto 361.259.104 bytes são baixados em segundo plano
+- **AND** ao fim da verificação o app passa a usar a versão Q8, apaga os arquivos F16 e mostra 585.262.001 bytes ocupados
+- Test: integration (Rust) — servidor HTTP falso e pasta temporária com instalação F16 sintética; confere que só os arquivos diferentes são pedidos ao servidor, os idênticos vêm do disco e os F16 somem só depois do recibo novo.
+
+#### Scenario: Instalação nova
+- **WHEN** o usuário instala o Nano num Mac que não tem a versão anterior
+- **THEN** só os 17 arquivos da versão Q8 são baixados e nenhum arquivo F16 é criado
+- Test: integration (Rust) — instalação em pasta vazia contra o servidor falso.
+
+### Requirement: Troca do Cohere Nano sem interromper o uso
+Durante a troca para a versão Q8, os arquivos da versão anterior MUST permanecer no disco e em uso até a nova estar completa e verificada, e MUST ser removidos depois disso. Falha, falta de rede ou fechamento do app MUST manter a versão anterior funcionando e permitir retomar depois. A troca MUST NOT interromper uma transcrição em andamento, alterar o motor ou o modelo escolhido, nem tocar nos arquivos dos outros modelos.
+
+#### Scenario: Falha ou falta de rede durante a troca
+- **WHEN** o download falha, um arquivo chega com SHA-256 diferente ou o app é fechado no meio da troca
+- **THEN** o Nano continua "pronto" com a versão anterior, nenhuma transcrição falha por isso e a próxima abertura do app retoma a troca reaproveitando os arquivos íntegros
+- Test: integration (Rust) — hash divergente, queda de conexão e reabertura com arquivos parciais.
+
+#### Scenario: Transcrição durante a troca
+- **WHEN** uma transcrição está em andamento com a versão anterior no momento em que a nova fica pronta
+- **THEN** a transcrição termina com a versão anterior e a seguinte já usa a nova, sem erro e sem resultado misturado
+- Test: integration (Rust) — transcrição bloqueada em fixture enquanto a troca conclui.
+
+#### Scenario: Remoção durante a troca
+- **WHEN** o usuário remove o Nano enquanto a troca está em andamento
+- **THEN** a troca é cancelada e os arquivos das duas versões são apagados, seguindo as regras de remoção existentes
+- Test: integration (Rust) — remoção concorrente com download em andamento.
