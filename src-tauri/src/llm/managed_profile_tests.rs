@@ -28,6 +28,11 @@ impl Fixture {
         std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let vars = BTreeMap::from([
             ("HOME".into(), personal.display().to_string()),
+            (
+                "XDG_CONFIG_HOME".into(),
+                personal.join("cfg").display().to_string(),
+            ),
+            ("CLOVY_SECRET".into(), "synthetic".into()),
             ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
             ("GEMINI_API_KEY".into(), "synthetic-api-billing".into()),
             ("ANTHROPIC_API_KEY".into(), "synthetic-other-key".into()),
@@ -40,7 +45,7 @@ impl Fixture {
         }
     }
     fn home(&self) -> PathBuf {
-        self.root.path().join("runtime-profiles/agy/home")
+        self.root.path().join("personal")
     }
     async fn call(&self, timeout: Duration) -> Result<String, LlmError> {
         run_cli_in_context(
@@ -62,8 +67,8 @@ impl Fixture {
 async fn managed_oneshot_uses_shared_native_state_but_exclusive_disposable_workspaces() {
     let f = Fixture::new(
         r#"
-[ -z "${GEMINI_API_KEY:-}${ANTHROPIC_API_KEY:-}" ] || exit 51
-[ ! -f "$HOME/personal-marker" ] || exit 52
+[ -n "${GEMINI_API_KEY:-}" ] && [ -z "${CLOVY_SECRET:-}" ] || exit 51
+[ -f "$HOME/personal-marker" ] && [ "$XDG_CONFIG_HOME" = "$HOME/cfg" ] || exit 52
 [ ! -f .agents/mcp_config.json ] || exit 53
 [ "$CLOVY_ONESHOT" = 1 ] || exit 54
 printf '%s\n' "$PWD" >> "$HOME/observed-workspaces"
@@ -106,7 +111,7 @@ wait
 "#,
     );
     let preparation = f.host.one_shot().unwrap();
-    let home = preparation.home().to_path_buf();
+    let home = f.home();
     std::fs::write(home.join("synthetic-auth"), b"native").unwrap();
     drop(preparation);
     let readiness = tokio::time::timeout(Duration::from_secs(5), async {
@@ -178,4 +183,49 @@ async fn managed_oneshot_invalid_output_is_an_error_without_another_provider_or_
         std::fs::read(f.home().join("synthetic-auth")).unwrap(),
         b"native"
     );
+}
+
+#[tokio::test]
+async fn host_login_version_and_provider_probe() {
+    // Configure the process-wide host only in an isolated test child.
+    const CHILD: &str = "CLOVY_AGY_PROBE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("host_login_version_and_provider_probe")
+            .env(CHILD, "1")
+            .status()
+            .unwrap()
+            .success());
+        return;
+    }
+    let f = Fixture::new(
+        r#"
+[ -f "$HOME/personal-marker" ] && [ "$XDG_CONFIG_HOME" = "$HOME/cfg" ] && [ -z "$CLOVY_SECRET" ] || exit 55
+printf '%s\n' "$HOME" >> "$HOME/observed"
+if [ "$1" = --version ]; then echo '1.5.22'; else
+case "$2" in
+ *answer*) exit 56;;
+ *color*finish*) ;;
+ *) exit 57;;
+esac
+echo '{"response":"{\"answer\":\"schema\"}"}'; fi
+"#,
+    );
+    f.host.clone().configure().unwrap();
+    assert!(detect::detect(CliKind::Agy, &f.env).await.version.is_some());
+    assert_eq!(
+        test_cli(CliKind::Agy, &f.env, Duration::from_secs(5))
+            .await
+            .unwrap()
+            .1,
+        StructuredOutputLevel::JsonSchema
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.home().join("observed"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert!(!f.root.path().join("runtime-profiles/agy/home").exists());
 }

@@ -16,6 +16,7 @@ fn root() -> tempfile::TempDir {
 }
 
 fn host(path: &Path) -> HostContext {
+    std::fs::create_dir_all(path.join("synthetic-host-home")).unwrap();
     HostContext::new(
         path.canonicalize().unwrap(),
         &BTreeMap::from([
@@ -70,7 +71,10 @@ fn recover_crash(point: &str) {
     let host = host(root.path());
     let profile = host.profile().unwrap();
     let origin = profile.id.clone();
-    let auth = profile.home.path().join("synthetic-native-auth");
+    let auth = root
+        .path()
+        .join("synthetic-host-home")
+        .join("synthetic-native-auth");
     std::fs::write(&auth, b"existing native authentication").unwrap();
     // Start before the first Agy context, with the same durable session path.
     let key = format!("{:x}", Sha256::digest(b"rf2-session"));

@@ -10,7 +10,7 @@
 //! [`LlmError::CliToolsNotDisabled`] before anything is spawned.
 //!
 //! Each call is also isolated as far as the CLI allows: no session persisted
-//! where supported (Antigravity retains native state in an app-owned profile),
+//! where supported (Antigravity retains native state in the user profile),
 //! no project context files, skills, or slash commands, an empty scratch
 //! working directory, and a timeout enforced by [`super::process`]. The
 //! prompt always starts with [`super::CLOVY_AUTHORSHIP_MARKER`] on its own
@@ -112,7 +112,7 @@ impl CliKind {
     /// tool-free ones, plus codex and agy in their least-privileged mode
     /// (owner decision): codex `exec --sandbox read-only` with approval
     /// `never`, no web search, no network, no saved session; agy `--print`
-    /// with `--sandbox`, a private profile and explicit native-tool/MCP deny
+    /// with `--sandbox`, a private workspace and explicit native-tool/MCP deny
     /// settings, where nobody can approve a permission request.
     /// cursor-agent and copilot stay refused.
     pub fn one_shot_allowed(self) -> bool {

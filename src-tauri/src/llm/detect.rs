@@ -125,11 +125,10 @@ async fn read_version(kind: CliKind, path: &std::path::Path, env: &LoginEnv) -> 
         .as_ref()
         .map(|execution| execution.cwd())
         .or_else(|| scratch.as_ref().map(|scratch| scratch.path()))?;
-    let child_env = super::shell_env::cli_environment(env.vars());
-    let child_env = managed
-        .as_ref()
-        .map(|execution| execution.environment(&child_env))
-        .unwrap_or(child_env);
+    let mut child_env = super::shell_env::cli_environment(env.vars());
+    if managed.is_some() {
+        super::agy::restrict_discovery(&mut child_env);
+    }
     let program = if kind == CliKind::Agy {
         std::fs::canonicalize(path).ok()?
     } else {

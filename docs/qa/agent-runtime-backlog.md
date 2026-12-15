@@ -2,7 +2,7 @@
 
 > O registro abaixo preserva o levantamento e as evidências originais. O escopo
 > vigente está nas changes [melhorias de áudio e automação](../../openspec/changes/melhorias-agente-audio-automacao/tasks.md)
-> e [paridade do Antigravity](../../openspec/changes/antigravity-paridade-completa/tasks.md).
+> e [login do Antigravity no computador](../../openspec/changes/antigravity-login-do-computador/tasks.md).
 > A retirada do chat aposenta os aceites de interface de conversa. Atividade,
 > Rotinas, provedores, permissões e ferramentas compatíveis seguem nesses planos.
 
@@ -18,7 +18,7 @@ Fontes recebidas:
 
 A matriz recebida registra 53 ferramentas Clovy: 31 chamadas concluídas, duas bloqueadas por configuração, uma sem conexão Obsidian, 13 não executadas por depender do browser e seis não executadas. Os sucessos após aprovação manual não provam autonomia. O inventário de 771 ferramentas inclui integrações do ambiente do CLI; não significa 771 ferramentas nativas do Clovy, nem 771 testes executados.
 
-Outras pendências continuam separadas: [áudio de reunião no Windows](windows-audio-backlog.md) e `ditado-app-alvo-e-contexto` em `openspec/changes/`. A change do Dock foi concluída e arquivada pelo CLI em `openspec/changes/archive/2026-11-03-ocultar-icone-dock/`; a spec canônica `dock-presence` foi criada e validada pelo mesmo CLI. A nova paridade dos três motores segue aberta em `antigravity-paridade-completa`, com plano aprovado pelo dono.
+Outras pendências continuam separadas: [áudio de reunião no Windows](windows-audio-backlog.md) e `ditado-app-alvo-e-contexto` em `openspec/changes/`. A change do Dock foi concluída e arquivada pelo CLI em `openspec/changes/archive/2026-11-03-ocultar-icone-dock/`; a spec canônica `dock-presence` foi criada e validada pelo mesmo CLI. Em 15/12/2026, o dono encerrou o plano de paridade e escolheu o login do computador. O Antigravity continua fora das rotinas.
 
 ## Estado integrado e aceite restante — 2026-11-03
 

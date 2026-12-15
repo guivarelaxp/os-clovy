@@ -8,7 +8,10 @@ use std::path::{Component, Path, PathBuf};
 mod darwin_acl;
 
 pub(super) fn denied() -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, "The Clovy Antigravity profile or execution directory is not private. Its files were preserved.")
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "The Clovy Antigravity execution directory is not private. Its files were preserved.",
+    )
 }
 
 #[cfg(test)]
@@ -539,22 +542,6 @@ pub(super) fn identity(file: &File) -> io::Result<Vec<u64>> {
             info.nFileIndexLow.into(),
         ])
     }
-}
-
-#[cfg(unix)]
-pub(super) fn private_executable(file: &File) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let m = file.metadata()?;
-    if m.uid() != unsafe { libc::geteuid() }
-        || m.mode() & 0o777 != 0o700
-        || !m.is_file()
-        || m.nlink() != 1
-    {
-        return Err(denied());
-    }
-    #[cfg(target_os = "macos")]
-    darwin_acl::require_empty(file)?;
-    Ok(())
 }
 
 #[cfg(windows)]

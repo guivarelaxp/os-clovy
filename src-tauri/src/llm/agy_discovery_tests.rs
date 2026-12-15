@@ -17,6 +17,7 @@ fn root() -> tempfile::TempDir {
 }
 
 fn host(root: &Path) -> HostContext {
+    std::fs::create_dir_all(root.join("synthetic-home")).unwrap();
     HostContext::new(
         root.canonicalize().unwrap(),
         &BTreeMap::from([
@@ -98,7 +99,6 @@ fn prepare(host: &HostContext, path: &str) -> Execution {
     match path {
         "chat" => host.chat("discovery-session").unwrap(),
         "one-shot" => host.one_shot().unwrap(),
-        "login" => host.login().unwrap(),
         _ => unreachable!(),
     }
 }
@@ -123,17 +123,17 @@ fn f15_discovery_all_execution_paths_stop_at_their_own_repository() {
     let parent_hook = std::fs::read(root.path().join(".agents/hooks.json")).unwrap();
     let host = host(root.path());
     let mut origin = None;
-    for path in ["chat", "one-shot", "login"] {
+    for path in ["chat", "one-shot"] {
         let mut execution = prepare(&host, path);
         let cwd = execution.cwd().canonicalize().unwrap();
-        let home = execution.home().to_path_buf();
+        let home = root.path().join("synthetic-home");
         std::fs::write(home.join("synthetic-native-auth"), b"native state retained").unwrap();
         if let Some(origin) = &origin {
             assert_eq!(execution.profile_id(), origin);
         } else {
             origin = Some(execution.profile_id().to_string());
         }
-        let env = execution.environment(&BTreeMap::from([
+        let mut env = BTreeMap::from([
             ("PATH".into(), std::env::var("PATH").unwrap()),
             (
                 "GIT_DIR".into(),
@@ -148,7 +148,8 @@ fn f15_discovery_all_execution_paths_stop_at_their_own_repository() {
                 "GIT_COMMON_DIR".into(),
                 root.path().join(".git").display().to_string(),
             ),
-        ]));
+        ]);
+        super::restrict_discovery(&mut env);
         assert!(!env
             .keys()
             .any(|key| key.to_ascii_uppercase().starts_with("GIT_")));
@@ -192,7 +193,7 @@ fn f15_discovery_oneshot_cleanup_preserves_unowned_workspace_data() {
     let host = host(root.path());
     let execution = host.one_shot().unwrap();
     let cwd = execution.cwd().to_path_buf();
-    let home = execution.home().to_path_buf();
+    let home = root.path().join("synthetic-home");
     std::fs::write(
         home.join("synthetic-native-auth"),
         b"authentication is durable",
@@ -241,7 +242,10 @@ fn recover_crash(point: &str) {
     let root = root();
     let host = host(root.path());
     let execution = host.chat("rf1-session").unwrap();
-    let auth = execution.home().join("synthetic-native-auth");
+    let auth = root
+        .path()
+        .join("synthetic-home")
+        .join("synthetic-native-auth");
     let cwd = execution.cwd().to_path_buf();
     let origin = execution.profile_id().to_string();
     std::fs::write(
@@ -361,7 +365,10 @@ fn rf1_legacy_identified_partial_config_is_recovered_without_touching_auth() {
     let mut execution = host.chat("legacy-partial").unwrap();
     execution.install_mcp(&launch(root.path())).unwrap();
     let cwd = execution.cwd().to_path_buf();
-    let auth = execution.home().join("synthetic-native-auth");
+    let auth = root
+        .path()
+        .join("synthetic-home")
+        .join("synthetic-native-auth");
     std::fs::write(&auth, b"legacy auth retained").unwrap();
     let path = cwd.join(".agents").join(RECEIPT);
     let mut receipt: Receipt = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -444,7 +451,10 @@ fn f15_discovery_migrates_owned_chat_workspace_without_changing_profile_origin()
     let host = host(root.path());
     let profile = host.profile().unwrap();
     let origin = profile.id.clone();
-    let auth = profile.home.path().join("synthetic-native-auth");
+    let auth = root
+        .path()
+        .join("synthetic-home")
+        .join("synthetic-native-auth");
     std::fs::write(&auth, b"existing authentication").unwrap();
     // The previous delivery's durable workspace had a lease and .agents,
     // without a local repository. No SDK state is copied or reset.
@@ -477,7 +487,7 @@ fn f15_discovery_migrates_owned_chat_workspace_without_changing_profile_origin()
     assert_eq!(
         PathBuf::from(git(
             &cwd,
-            &execution.environment(&BTreeMap::new()),
+            &BTreeMap::new(),
             &["rev-parse", "--show-toplevel"]
         ))
         .canonicalize()
@@ -488,13 +498,16 @@ fn f15_discovery_migrates_owned_chat_workspace_without_changing_profile_origin()
 
 #[test]
 fn f15_discovery_replaced_or_unknown_git_units_are_retained_on_all_paths() {
-    for path in ["chat", "one-shot", "login"] {
+    for path in ["chat", "one-shot"] {
         for replacement in [true, false] {
             let root = root();
             let host = host(root.path());
             let mut execution = prepare(&host, path);
             let cwd = execution.cwd().to_path_buf();
-            let auth = execution.home().join("synthetic-native-auth");
+            let auth = root
+                .path()
+                .join("synthetic-home")
+                .join("synthetic-native-auth");
             std::fs::write(&auth, b"authentication survives refusal").unwrap();
             let target = if replacement {
                 let config = cwd.join(".git/config");
@@ -540,7 +553,10 @@ fn f15_discovery_cleanup_reports_changed_boundary_after_removing_owned_transport
     let mut execution = host.chat("changed-after-start").unwrap();
     execution.install_mcp(&launch(root.path())).unwrap();
     let cwd = execution.cwd().to_path_buf();
-    let auth = execution.home().join("synthetic-native-auth");
+    let auth = root
+        .path()
+        .join("synthetic-home")
+        .join("synthetic-native-auth");
     std::fs::write(&auth, b"keep native authentication").unwrap();
     std::fs::write(cwd.join(".git/hooks/unknown"), b"unowned metadata").unwrap();
     let error = execution.finish().unwrap_err();
@@ -559,7 +575,7 @@ fn f15_discovery_cleanup_reports_changed_boundary_after_removing_owned_transport
 #[test]
 fn f15_discovery_symlink_and_unsafe_metadata_never_publish_authority() {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    for path in ["chat", "one-shot", "login"] {
+    for path in ["chat", "one-shot"] {
         for link in [true, false] {
             let root = root();
             let foreign = root.path().join("foreign");
@@ -568,7 +584,10 @@ fn f15_discovery_symlink_and_unsafe_metadata_never_publish_authority() {
             let host = host(root.path());
             let mut execution = prepare(&host, path);
             let cwd = execution.cwd().to_path_buf();
-            let auth = execution.home().join("synthetic-native-auth");
+            let auth = root
+                .path()
+                .join("synthetic-home")
+                .join("synthetic-native-auth");
             std::fs::write(&auth, b"native authentication").unwrap();
             let config = cwd.join(".git/config");
             if link {

@@ -420,7 +420,7 @@ pub async fn execute_turn<S: FrameSink>(
         env.insert((*name).to_string(), value.clone());
     }
     if let Some(execution) = &resources.execution {
-        env = execution.environment(&env);
+        crate::llm::agy::restrict_discovery(&mut env);
         invocation
             .args
             .extend(["--settings".into(), execution.settings()]);

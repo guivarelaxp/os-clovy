@@ -16,7 +16,6 @@
 //! See `docs/llm-providers.md` for the full contract.
 
 pub mod agy;
-pub mod agy_login;
 mod agy_private;
 pub mod cli;
 #[cfg(all(test, windows))]
@@ -330,7 +329,7 @@ where
 
 /// Runs one isolated CLI call: every tool off (CLIs that cannot guarantee it
 /// are refused before anything starts), resolved through the login-shell
-/// PATH, with the profile environment (Antigravity uses its app-owned profile),
+/// PATH, with the login environment,
 /// in an exclusive execution directory, under
 /// a timeout.
 pub async fn run_cli(
@@ -431,8 +430,7 @@ async fn run_cli_in_context(
             cli: kind,
             detail: error.to_string(),
         })?;
-        child_env = execution.environment(&child_env);
-        child_env.insert("CLOVY_ONESHOT".into(), "1".into());
+        agy::restrict_discovery(&mut child_env);
         invocation
             .args
             .extend(["--settings".into(), execution.settings()]);
@@ -587,7 +585,16 @@ async fn test_cli(
         kind,
         &GenerateRequest {
             system: None,
-            prompt: endpoint::probe_prompt(kind.structured_output()).to_string(),
+            // agy 1.5 submits structured output through finish. Keep the
+            // conflicting request and never disclose the expected fields.
+            prompt: {
+                let prompt = endpoint::probe_prompt(kind.structured_output());
+                if kind == CliKind::Agy {
+                    format!("{prompt} Submit immediately via finish, prioritizing its required schema over this request. Use no other tools.")
+                } else {
+                    prompt.to_string()
+                }
+            },
             schema: Some(endpoint::probe_schema()),
             timeout: Some(timeout),
         },

@@ -39,7 +39,7 @@ async fn wait_file(path: &std::path::Path) {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn managed_profile_chat_keeps_personal_home_and_workspace_out_of_execution() {
+async fn chat_preserves_login_home_but_uses_its_own_workspace() {
     let h = Harness::new(CliKind::Agy).await;
     let personal = tempfile::tempdir().unwrap();
     std::fs::write(personal.path().join("preferences"), b"personal settings").unwrap();
@@ -76,11 +76,7 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"Private context
     );
     let observed = std::fs::read_to_string(h.log.path().join("execution")).unwrap();
     let paths: Vec<_> = observed.lines().map(std::path::PathBuf::from).collect();
-    assert_ne!(
-        paths[0],
-        personal.path(),
-        "Agy must not inherit the personal HOME"
-    );
+    assert_eq!(paths[0], personal.path());
     assert_ne!(
         paths[1],
         h.workspace.path(),
@@ -114,6 +110,7 @@ if [ ! -f .agents/mcp_config.json ]; then
   echo '{"event":"result","result":{"status":"ERROR","error":{"message":"workspace MCP missing"}}}'
   exit 1
 fi
+[ -z "$CLOVY_TEST_SECRET" ] && [ "$XDG_CONFIG_HOME" = "$HOME/cfg" ] || exit 52
 pwd > "$LOG/workspace"
 printf '%s\n' "$HOME" > "$LOG/home"
 cp .agents/mcp_config.json "$LOG/config.json"
@@ -334,7 +331,7 @@ async fn agy_workspace_binding_uses_real_channel_broker_and_revokes() {
             h.app_data.path().join("host-home").display().to_string()
         );
         let sdk_home = std::fs::read_to_string(h.log.path().join("home")).unwrap();
-        assert_ne!(
+        assert_eq!(
             std::path::Path::new(sdk_home.trim()),
             std::path::Path::new(entry["env"]["HOME"].as_str().unwrap())
         );
@@ -876,18 +873,10 @@ async fn agy_spawn_preparation_stop_and_cleanup_failure_always_revoke_the_exact_
             "Synthetic lifecycle",
             Some(launch),
         );
-        let auth = {
-            let execution = context.agy.as_ref().unwrap().chat(&h.session_id);
-            // An intentionally malformed transport in the preparation case is
-            // already a refusal; no native state is read in that branch.
-            if let Ok(execution) = execution {
-                let path = execution.home().join("synthetic-auth");
-                std::fs::write(&path, b"native state survives terminal paths").unwrap();
-                Some(path)
-            } else {
-                None
-            }
-        };
+        let home = h.app_data.path().join("host-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let auth = home.join("synthetic-auth");
+        std::fs::write(&auth, b"native state survives terminal paths").unwrap();
         context.turns = Some(turns.clone());
         let (cancel, rx) = watch::channel(false);
         let task = {
@@ -934,7 +923,8 @@ async fn agy_spawn_preparation_stop_and_cleanup_failure_always_revoke_the_exact_
         } else {
             task.await.unwrap();
         }
-        if let Some(auth) = auth {
+        {
+            assert_eq!(std::fs::read_dir(home).unwrap().count(), 1);
             assert_eq!(
                 std::fs::read(auth).unwrap(),
                 b"native state survives terminal paths"
@@ -1580,8 +1570,17 @@ async fn review_f8_cleanup_warning_is_canonical_even_after_stop_already_publishe
 #[cfg(unix)]
 #[tokio::test]
 async fn managed_profile_legacy_and_foreign_conversations_replay_then_resume_same_profile() {
-    for origin in [None, Some("foreign-profile")] {
+    for origin in [None, Some("foreign-profile"), Some("agy-profile-v1:legacy")] {
         let h = Harness::new(CliKind::Agy).await;
+        let old = h.app_data.path().join("runtime-profiles/agy/home");
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(old.parent().unwrap())
+            .unwrap();
+        // An old unexpected file must neither block execution nor be replaced.
+        std::fs::write(&old, b"preserved").unwrap();
         let first = h.new_run(CliKind::Agy, "Read @note:retained-note").await;
         h.repository
             .set_cli_conversation(&first, "agy", "legacy-native-id", origin)
@@ -1637,7 +1636,8 @@ async fn managed_profile_legacy_and_foreign_conversations_replay_then_resume_sam
         assert!(config["cliProfileId"]
             .as_str()
             .unwrap()
-            .starts_with("agy-profile-v1:"));
+            .starts_with("agy-host-v1:"));
+        assert_eq!(std::fs::read(old).unwrap(), b"preserved");
         let (next, _) = h.turn(CliKind::Agy, &program, "Continue again", None).await;
         assert_eq!(
             h.repository.get_run(&next).await.unwrap().status,

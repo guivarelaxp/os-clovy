@@ -130,7 +130,22 @@ impl Harness {
             previous_run_id: None,
             kind,
             program: program.to_path_buf(),
-            env: BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]),
+            env: BTreeMap::from([
+                ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+                (
+                    "HOME".into(),
+                    self.app_data.path().join("host-home").display().to_string(),
+                ),
+                (
+                    "XDG_CONFIG_HOME".into(),
+                    self.app_data
+                        .path()
+                        .join("host-home/cfg")
+                        .display()
+                        .to_string(),
+                ),
+                ("CLOVY_TEST_SECRET".into(), "synthetic".into()),
+            ]),
             agy: if kind == CliKind::Agy {
                 Some(
                     crate::llm::agy::HostContext::new(

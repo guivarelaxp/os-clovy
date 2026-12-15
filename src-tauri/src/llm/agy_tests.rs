@@ -16,6 +16,7 @@ fn private_root() -> tempfile::TempDir {
 }
 
 fn host(root: &Path) -> HostContext {
+    std::fs::create_dir_all(root.join("synthetic-host-home")).unwrap();
     HostContext::new(
         root.canonicalize().unwrap(),
         &BTreeMap::from([
@@ -127,7 +128,10 @@ fn f17_recovery_accepts_owned_new_and_legacy_receipts_without_live_authority() {
             let execution = host.chat("recover").unwrap();
             let cwd = execution.cwd().to_path_buf();
             let origin = execution.profile_id().to_owned();
-            let auth = execution.home().join("synthetic-native-state");
+            let auth = root
+                .path()
+                .join("synthetic-host-home")
+                .join("synthetic-native-state");
             std::fs::write(&auth, b"keep native state").unwrap();
             let (agents, receipt) = f17_receipt(&execution, version, server, published);
             if version == 1 {
@@ -241,7 +245,10 @@ fn managed_profile_transport_cleanup_preserves_native_state_and_session_identity
     let root = private_root();
     let host = host(root.path());
     let mut execution = host.chat("session-a").unwrap();
-    let auth = execution.home().join("synthetic-native-state");
+    let auth = root
+        .path()
+        .join("synthetic-host-home")
+        .join("synthetic-native-state");
     std::fs::write(&auth, b"native SDK state must survive").unwrap();
     let cwd = execution.cwd().to_path_buf();
     let origin = execution.profile_id().to_string();
@@ -262,7 +269,7 @@ fn managed_profile_transport_cleanup_preserves_native_state_and_session_identity
     assert_eq!(reopened.profile_id(), origin);
     let other = host.chat("session-b").unwrap();
     assert_ne!(other.cwd(), reopened.cwd());
-    assert_eq!(other.home(), reopened.home());
+    assert_eq!(other.profile_id(), reopened.profile_id());
     assert!(
         host.chat("session-a").is_err(),
         "one session cannot have two transport owners"
@@ -327,7 +334,10 @@ fn managed_profile_modified_transport_is_retained_without_touching_authenticatio
     let root = private_root();
     let host = host(root.path());
     let mut execution = host.chat("a").unwrap();
-    let auth = execution.home().join("synthetic-auth");
+    let auth = root
+        .path()
+        .join("synthetic-host-home")
+        .join("synthetic-auth");
     std::fs::write(&auth, b"keep authentication").unwrap();
     execution
         .install_mcp(&launch(root.path(), "synthetic-turn"))
@@ -362,7 +372,10 @@ fn managed_profile_recovers_owned_transport_after_crash_and_keeps_native_state()
     let root = private_root();
     let host = host(root.path());
     let execution = host.chat("crash").unwrap();
-    let auth = execution.home().join("synthetic-auth");
+    let auth = root
+        .path()
+        .join("synthetic-host-home")
+        .join("synthetic-auth");
     std::fs::write(&auth, b"durable authentication").unwrap();
     let cwd = execution.cwd().to_path_buf();
     drop(execution);
@@ -436,7 +449,7 @@ fn managed_profile_relay_guard_child() {
 
 #[cfg(unix)]
 #[test]
-fn managed_profile_relay_retains_host_production_refusal_while_sdk_home_is_private() {
+fn relay_retains_host_production_refusal() {
     let root = private_root();
     let home = root.path().join("synthetic-host-home");
     std::fs::create_dir(&home).unwrap();
@@ -465,7 +478,7 @@ fn managed_profile_relay_retains_host_production_refusal_while_sdk_home_is_priva
         .unwrap()["env"]
         .as_object()
         .unwrap();
-    assert_ne!(execution.home(), home);
+
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child
         .args([
@@ -494,10 +507,8 @@ fn managed_profile_relay_retains_host_production_refusal_while_sdk_home_is_priva
     );
 }
 
-#[cfg(windows)]
 #[test]
-fn managed_profile_windows_aliases_are_private_and_relay_keeps_host_locations() {
-    let root = private_root();
+fn windows_aliases_are_preserved_in_the_cli_environment() {
     let host_values = BTreeMap::from([
         ("Home".into(), "C:\\personal".into()),
         ("userprofile".into(), "C:\\personal".into()),
@@ -507,40 +518,8 @@ fn managed_profile_windows_aliases_are_private_and_relay_keeps_host_locations() 
         ("homepath".into(), "\\personal".into()),
         ("GEMINI_API_KEY".into(), "synthetic-forbidden-key".into()),
     ]);
-    let host = HostContext::new(root.path().canonicalize().unwrap(), &host_values).unwrap();
-    let mut execution = host.chat("windows-aliases").unwrap();
-    let env = execution.environment(&host_values);
-    for key in [
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "HOMEDRIVE",
-        "HOMEPATH",
-    ] {
-        assert_eq!(
-            env.keys()
-                .filter(|name| name.eq_ignore_ascii_case(key))
-                .count(),
-            1
-        );
-        assert!(!env[key].contains("personal"));
-    }
-    assert_eq!(env["HOME"], env["USERPROFILE"]);
-    let combined = PathBuf::from(format!("{}{}", env["HOMEDRIVE"], env["HOMEPATH"]))
-        .canonicalize()
-        .unwrap();
-    assert_eq!(combined, execution.home());
-    assert!(!env.contains_key("GEMINI_API_KEY"));
-    execution
-        .install_mcp(&launch(root.path(), "synthetic-windows-turn"))
-        .unwrap();
-    let config: Value = serde_json::from_slice(
-        &std::fs::read(execution.cwd().join(".agents/mcp_config.json")).unwrap(),
-    )
-    .unwrap();
-    let relay = &config["mcpServers"][execution.server().unwrap()]["env"];
-    assert_eq!(relay["HOME"], "C:\\personal");
-    assert_eq!(relay["APPDATA"], "C:\\personal\\roaming");
-    assert!(relay.get("GEMINI_API_KEY").is_none());
+    assert_eq!(
+        crate::llm::shell_env::cli_environment(&host_values),
+        host_values
+    );
 }

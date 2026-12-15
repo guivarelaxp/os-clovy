@@ -328,15 +328,13 @@ the only remote). Issues and branches use the harness tickets, not `JUN-*`.
   The private `tools/list` schema for `get_window_state.capture_mode` must
   expose `som`, `vision`, and `ax`, matching the adapter's accepted modes.
   Keep its closed schema and the signed-helper self-test contract intact.
-- **Managed Antigravity context:** `llm/agy.rs` owns the durable
-  `<app_data>/runtime-profiles/agy/home` and private execution workspaces.
-  HOME/XDG and Windows profile aliases change only in the CLI child; personal
-  transcript ingestion and the relay's host identity stay unchanged.
-  Routines, provider tests, note/activity calls and `llm_open_agy_login` use that same context.
-  Native authentication is retained, not copied or removed with a turn.
-  Workspace discovery is bounded by an app-owned empty Git root created through
-  filesystem primitives, not a Git runtime dependency. Legacy/foreign native IDs
-  replay canonical history rather than resuming another profile
+- **Antigravity computer login.** Detection, provider tests, note/activity calls
+  and attended chat use the login environment, preserving HOME/XDG and Windows
+  profile paths. Authentication belongs to Antigravity. Do not read or change
+  the retired `runtime-profiles/agy/home`. Routines still exclude Antigravity.
+  Keep the empty Git root and temporary MCP configuration inside app-owned
+  execution directories. Exclude Git overrides and Clovy secrets. Only matching
+  `agy-host-v1:` origins resume. Replay canonical history for older origins
   (`docs/llm-providers.md`).
   Agy qualifies MCP names as `mcp_<server>_<tool>` under a 64-character limit;
   keep the per-turn server nonce compact without discarding UUID bits.

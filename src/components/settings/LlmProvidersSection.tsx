@@ -2,7 +2,7 @@ import { IconArrowRotateClockwise } from "central-icons/IconArrowRotateClockwise
 import { IconPlusMedium } from "central-icons/IconPlusMedium";
 import { IconSettingsGear4 } from "central-icons/IconSettingsGear4";
 import { IconTrashCan } from "central-icons/IconTrashCan";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { type TFunction, useT } from "../../i18n";
 import { errorCode, messageFromError, rawMessageFromError } from "../../lib/errors";
 import {
@@ -20,7 +20,6 @@ import {
   llmSaveEndpoint,
   llmSetUsage,
   llmTestProvider,
-  openAntigravityLogin,
   parseProviderRefKey,
   providerRefKey,
 } from "../../lib/llm-providers";
@@ -92,9 +91,6 @@ export function LlmProvidersSection({ onProvidersChanged }: LlmProvidersSectionP
   const [cliTestResults, setCliTestResults] = useState<Record<string, string>>({});
   const [endpointTestResults, setEndpointTestResults] = useState<Record<string, string>>({});
   const [testingTarget, setTestingTarget] = useState<string>();
-  const [agyLoginOpening, setAgyLoginOpening] = useState(false);
-  const [agyLoginError, setAgyLoginError] = useState<string>();
-  const agyLoginPending = useRef(false);
 
   // Add / Edit Endpoint dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -149,6 +145,20 @@ export function LlmProvidersSection({ onProvidersChanged }: LlmProvidersSectionP
     }
   };
 
+  function cliError(id: string, err: unknown) {
+    const detail = rawMessageFromError(err);
+    const cliFailure = errorCode(err) === "llm_cli_failed";
+    return cliFailure && /quota|rate[ -]?limit|resource.exhausted|usage limit/i.test(detail)
+      ? t("lib.errors.llm.usageLimit")
+      : cliFailure &&
+          id === "agy" &&
+          /not authenticated|unauthenticated|unauthorized|\b401\b|not logged in|login required|authentication (?:required|failed)|please (?:log ?in|authenticate)|run .{0,30}agy login/i.test(
+            detail,
+          )
+        ? t("lib.errors.llm.agyAuthenticationRequired")
+        : messageFromError(err);
+  }
+
   const handleUsageChange = async (usage: ConfigurableLlmUsage, rawKey: string) => {
     const providerRef = parseProviderRefKey(rawKey);
     setUsageErrors((prev) => ({ ...prev, [usage]: undefined }));
@@ -166,20 +176,7 @@ export function LlmProvidersSection({ onProvidersChanged }: LlmProvidersSectionP
         try {
           result = await llmTestProvider(providerRef);
         } catch (err) {
-          // CLI failures have one native code. Preserve the actual cause and
-          // offer the managed-profile action only for Antigravity login errors.
-          const detail = rawMessageFromError(err);
-          const cliFailure = errorCode(err) === "llm_cli_failed";
-          const message =
-            cliFailure && /quota|rate[ -]?limit|resource.exhausted|usage limit/i.test(detail)
-              ? t("lib.errors.llm.usageLimit")
-              : cliFailure &&
-                  providerRef.id === "agy" &&
-                  /not authenticated|unauthenticated|unauthorized|\b401\b|not logged in|login required|authentication (?:required|failed)|please (?:log ?in|authenticate)|run .{0,30}agy login/i.test(
-                    detail,
-                  )
-                ? t("lib.errors.llm.agyAuthenticationRequired")
-                : messageFromError(err);
+          const message = cliError(providerRef.id, err);
           setUsageErrors((prev) => ({ ...prev, [usage]: message }));
           return;
         } finally {
@@ -238,25 +235,10 @@ export function LlmProvidersSection({ onProvidersChanged }: LlmProvidersSectionP
     } catch (err) {
       setCliTestResults((prev) => ({
         ...prev,
-        [cli.id]: messageFromError(err),
+        [cli.id]: cliError(cli.id, err),
       }));
     } finally {
       setTestingTarget(undefined);
-    }
-  };
-
-  const handleAntigravityLogin = async () => {
-    if (agyLoginPending.current) return;
-    agyLoginPending.current = true;
-    setAgyLoginOpening(true);
-    setAgyLoginError(undefined);
-    try {
-      await openAntigravityLogin();
-    } catch (error) {
-      setAgyLoginError(messageFromError(error));
-    } finally {
-      agyLoginPending.current = false;
-      setAgyLoginOpening(false);
     }
   };
 
@@ -552,20 +534,6 @@ export function LlmProvidersSection({ onProvidersChanged }: LlmProvidersSectionP
                     {details}
                     {testResult ? ` · ${testResult}` : ""}
                   </p>
-                  {cli.id === "agy" && isInstalled ? (
-                    <>
-                      <p className="settings-row-description">
-                        {t("settingsPanels.llm.agyLoginDescription")}
-                      </p>
-                      {agyLoginError ? (
-                        <InlineNotice
-                          tone="destructive"
-                          role="alert"
-                          body={t("settingsPanels.llm.agyLoginError", { detail: agyLoginError })}
-                        />
-                      ) : null}
-                    </>
-                  ) : null}
                   {cli.oneShot ? null : (
                     <p className="settings-row-description">
                       {t("settingsPanels.llm.toolsOnReason")}
@@ -573,29 +541,11 @@ export function LlmProvidersSection({ onProvidersChanged }: LlmProvidersSectionP
                   )}
                 </div>
                 <div className="settings-row-control">
-                  {cli.id === "agy" && isInstalled ? (
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={agyLoginOpening || isTesting}
-                      onClick={() => void handleAntigravityLogin()}
-                    >
-                      {t(
-                        agyLoginOpening
-                          ? "settingsPanels.llm.agyLoginOpening"
-                          : "settingsPanels.llm.agyLogin",
-                      )}
-                    </button>
-                  ) : null}
                   {isInstalled && cli.oneShot ? (
                     <button
                       type="button"
                       className="btn btn-secondary"
-                      disabled={
-                        testingTarget !== undefined ||
-                        busyUsage.activity ||
-                        (cli.id === "agy" && agyLoginOpening)
-                      }
+                      disabled={testingTarget !== undefined || busyUsage.activity}
                       onClick={() => void handleTestCli(cli)}
                     >
                       <IconArrowRotateClockwise size={14} />

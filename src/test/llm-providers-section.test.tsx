@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   llmDeleteEndpoint: vi.fn(),
   llmTestProvider: vi.fn(),
   llmSetUsage: vi.fn(),
-  openAntigravityLogin: vi.fn(),
   probeLocalGenerationEndpoint: vi.fn(),
 }));
 
@@ -25,7 +24,6 @@ vi.mock("../lib/llm-providers", async (importOriginal) => ({
   llmDeleteEndpoint: mocks.llmDeleteEndpoint,
   llmTestProvider: mocks.llmTestProvider,
   llmSetUsage: mocks.llmSetUsage,
-  openAntigravityLogin: mocks.openAntigravityLogin,
 }));
 
 vi.mock("../lib/tauri", async (importOriginal) => ({
@@ -102,44 +100,36 @@ const sampleProviders: LlmProvidersDto = {
 
 describe("LlmProvidersSection", () => {
   it.each([
-    ["en", "Authenticate in Clovy", "Opening terminal..."],
-    ["pt-BR", "Autenticar no Clovy", "Abrindo terminal..."],
-  ] as const)("managed profile login handles keyboard, pending, failure and retry in %s", async (locale, label, opening) => {
+    "en",
+    "pt-BR",
+  ] as const)("offers only the provider test for Antigravity in %s", async (locale) => {
     applyInterfaceLocale(locale);
     mocks.llmDetectClis.mockResolvedValue(
-      sampleClis.map((cli) => (cli.id === "agy" ? { ...cli, installed: true } : cli)),
+      sampleClis.map((c) => (c.id === "agy" ? { ...c, installed: true } : c)),
     );
-    let reject: (error: Error) => void = () => undefined;
-    mocks.openAntigravityLogin.mockImplementationOnce(
-      () =>
-        new Promise<void>((_resolve, fail) => {
-          reject = fail;
-        }),
-    );
-    const user = userEvent.setup();
     render(<LlmProvidersSection />);
-    const action = await screen.findByRole("button", { name: label });
-    action.focus();
-    await user.keyboard("{Enter}");
-    expect(screen.getByRole("button", { name: opening })).toBeDisabled();
-    await user.keyboard("{Enter}");
-    expect(mocks.openAntigravityLogin).toHaveBeenCalledTimes(1);
-    await act(async () => reject(new Error("Synthetic terminal unavailable")));
-    expect(await screen.findByText(/Synthetic terminal unavailable/)).toBeInTheDocument();
-    mocks.openAntigravityLogin.mockResolvedValueOnce(undefined);
-    await user.click(screen.getByRole("button", { name: label }));
-    await waitFor(() => expect(screen.getByRole("button", { name: label })).toBeEnabled());
-    expect(screen.queryByText(/Synthetic terminal unavailable/)).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/successfully authenticated|autenticado com sucesso/i),
-    ).not.toBeInTheDocument();
+    const row = (await screen.findByRole("heading", { name: "Antigravity" })).closest(
+      ".settings-row",
+    );
+    expect(row?.querySelectorAll("button")).toHaveLength(1);
+    expect(row?.querySelector("button")).toHaveTextContent(locale === "en" ? "Test" : "Testar");
   });
 
-  it("does not offer managed profile authentication without an installed Antigravity", async () => {
+  it("explains sign-in on the computer when a manual test fails", async () => {
+    mocks.llmDetectClis.mockResolvedValue(
+      sampleClis.map((c) => (c.id === "agy" ? { ...c, installed: true } : c)),
+    );
+    mocks.llmTestProvider.mockRejectedValueOnce({
+      code: "llm_cli_failed",
+      message: "Antigravity failed: not logged in",
+    });
     render(<LlmProvidersSection />);
-    await screen.findByRole("heading", { name: "Antigravity" });
-    expect(screen.queryByRole("button", { name: "Authenticate in Clovy" })).not.toBeInTheDocument();
-    expect(mocks.openAntigravityLogin).not.toHaveBeenCalled();
+    const button = (await screen.findByRole("heading", { name: "Antigravity" }))
+      .closest(".settings-row")
+      ?.querySelector("button");
+    if (!button) throw new Error("Missing Test action");
+    await userEvent.click(button);
+    expect(await screen.findByText(/Sign in to Antigravity on this computer/)).toBeInTheDocument();
   });
 
   beforeEach(() => {
@@ -369,18 +359,29 @@ describe("LlmProvidersSection", () => {
         usage: expect.objectContaining({ activity: { kind: "cli", id: "agy" } }),
       }),
     );
-    expect(mocks.openAntigravityLogin).not.toHaveBeenCalled();
   });
 
   it.each([
     [
       "llm_cli_failed",
       "Antigravity failed: Not authenticated. Please login.",
-      "Use Authenticate in Clovy",
+      "Sign in to Antigravity on this computer",
     ],
-    ["llm_cli_failed", "Antigravity failed: Authentication failed", "Use Authenticate in Clovy"],
-    ["llm_cli_failed", "Antigravity failed: Please log in", "Use Authenticate in Clovy"],
-    ["llm_cli_failed", "Antigravity failed: HTTP 401 Unauthorized", "Use Authenticate in Clovy"],
+    [
+      "llm_cli_failed",
+      "Antigravity failed: Authentication failed",
+      "Sign in to Antigravity on this computer",
+    ],
+    [
+      "llm_cli_failed",
+      "Antigravity failed: Please log in",
+      "Sign in to Antigravity on this computer",
+    ],
+    [
+      "llm_cli_failed",
+      "Antigravity failed: HTTP 401 Unauthorized",
+      "Sign in to Antigravity on this computer",
+    ],
     [
       "llm_cli_failed",
       "Antigravity failed: quota exhausted; please login again",
@@ -407,10 +408,9 @@ describe("LlmProvidersSection", () => {
     expect(select).toHaveValue("none");
     expect(select).toBeEnabled();
     expect(mocks.llmSetUsage).not.toHaveBeenCalled();
-    expect(mocks.openAntigravityLogin).not.toHaveBeenCalled();
   });
 
-  it("explains missing managed-profile login in Portuguese without opening authentication", async () => {
+  it("explains missing computer login in Portuguese without opening authentication", async () => {
     applyInterfaceLocale("pt-BR");
     mocks.llmDetectClis.mockResolvedValue(
       sampleClis.map((cli) => (cli.id === "agy" ? { ...cli, installed: true } : cli)),
@@ -422,8 +422,9 @@ describe("LlmProvidersSection", () => {
     const user = userEvent.setup();
     render(<LlmProvidersSection />);
     await user.selectOptions(await screen.findByRole("combobox", { name: "Atividade" }), "cli:agy");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Use Autenticar no Clovy");
-    expect(mocks.openAntigravityLogin).not.toHaveBeenCalled();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Entre no Antigravity neste computador",
+    );
   });
 
   it("keeps an insufficient measured result and does not retest it on another choice", async () => {

@@ -15,8 +15,7 @@ Transcription uses Groq, OpenRouter or an installed local transcription model.
 | `llm/cli.rs` | Catalog of the six CLIs (`claude`, `codex`, `pi`, `agy`, `cursor-agent`, `copilot`), which of them can run with every tool off, one-shot argv/stdin/env for those, output parsing, schema strictifier |
 | `llm/shell_env.rs` | Login-shell environment (`$SHELL -l -c 'env -0'`, captured once, merged over the app environment, plus fallback bin dirs); on Windows the app environment plus the installers' directories, with `PATHEXT` resolution |
 | `llm/detect.rs` | Installed / path / `--version` per CLI, without claiming authentication |
-| `llm/agy.rs`, `llm/agy_private.rs` | App-owned Antigravity profile, private execution directories and disposable MCP transport |
-| `llm/agy_login.rs` | Owned OS terminal for native Antigravity authentication in that same profile |
+| `llm/agy.rs`, `llm/agy_private.rs` | Computer login, private execution directories and disposable MCP transport |
 | `llm/process.rs` | Child runner: own process group, timeout kills the whole group, group swept after exit, 8 MiB output cap |
 | `llm/endpoint.rs` | OpenAI-compatible `/chat/completions` one-shot calls, structured-output ladder probe, RPM pacing |
 | `llm/registry.rs` | Persisted registry (endpoints, per-use selection, measured levels), legacy migration, validation |
@@ -83,7 +82,7 @@ When selecting an installed, one-shot-capable CLI for Activity without a measure
 level, Settings runs the provider test automatically and shows its testing state.
 A successful test persists the measured level before the selection is applied;
 only `json_schema` or `strict` qualifies. Authentication failures point to
-"Authenticate in Clovy" for Antigravity's private profile; quota and timeout
+the Antigravity login on the computer. Quota and timeout
 failures retain their own messages. A measured insufficient level uses the JSON
 schema error. This does not change the CLI catalog level, schema flags, or the
 backend's validation, and it never authenticates automatically.
@@ -102,13 +101,13 @@ codex and agy in their least-privileged mode** (`CliKind::one_shot_allowed`):
 | claude | Yes | `--tools ""` turns off every built-in tool; `--strict-mcp-config` without `--mcp-config` and `--setting-sources ""` load no MCP server, plugin, or hook |
 | pi | Yes | `--no-tools` (built-in and extension tools) and `--no-extensions` |
 | codex | Yes, least privilege | `exec --sandbox read-only --ephemeral --skip-git-repo-check -c approval_policy="never" -c web_search="disabled" -c sandbox_workspace_write.network_access=false -c features.plugins=false -c features.apps=false -c features.hooks=false -c notify=[] --output-last-message last_message.txt [--output-schema schema.json] -c mcp_servers.<name>.enabled=false… -`, prompt on stdin: no writes, no network for commands, no approval prompt, no saved session; the answer is read from the last-message file in the scratch directory, under the 8 MiB capture cap (a larger answer is refused). Its built-in tools stay on (it can still read files), which the owner accepted. MCP servers, plugins, hooks and `notify` run outside its sandbox, so all are off: before the call, `codex -c features.plugins=false -c features.apps=false mcp list --json` lists the servers codex resolves from every config layer, and each is turned off by name. `--ignore-user-config` is not used because it also drops the user's `[windows] sandbox` and model settings. A list that fails or a name `-c` cannot address (outside `[A-Za-z0-9_-]`) fails the call before codex sees any content |
-| agy | Yes, least privilege, in Clovy's private profile | `--print <prompt> --output-format json --sandbox --disable-slash-commands [--json-schema <schema>]`, plus transient settings with native tools and MCP denied. The app-owned profile replaces personal HOME/XDG discovery; personal MCP/plugins do not block a call. Each call has its own disposable working directory and a process-tree timeout. Native OAuth state persists in the common profile; API-key billing variables are excluded. The CLI still saves its native conversation. Windows measures the full quoted command line in UTF-16 and refuses more than 32,766 units before spawn. These restrictions do not establish an OS sandbox or unattended acceptance. |
+| agy | Yes, least privilege, with the user's login | `--print <prompt> --output-format json --sandbox --disable-slash-commands [--json-schema <schema>]`, plus transient settings with native tools and MCP denied. Each call has its own disposable working directory and a process-tree timeout. User configuration and API billing variables may affect the CLI. The CLI still saves its native conversation. Windows measures the full quoted command line in UTF-16 and refuses more than 32,766 units before spawn. These restrictions do not establish an OS sandbox or unattended acceptance. |
 | cursor-agent | Refused | print mode "has access to all tools"; `--mode ask` still reads |
 | copilot | Refused | MCP servers from the user's configuration and plugins cannot all be excluded |
 
 Native Mac backend qualification also exercised the unchanged production
 `llm::test_provider` path (the core of Models, Test): Antigravity measured
-`JsonSchema` in its authenticated private profile. Synthetic calls through
+`JsonSchema` during the earlier private-profile test. Synthetic calls through
 `providers::generate_note_from_transcript` and `llm::generate_for_activity`
 returned a generated note and validated activity JSON with `provider: cli:agy`.
 These headless checks changed settings only in their isolated test process;
@@ -127,20 +126,17 @@ Every allowed one-shot call also:
 
 - resolves the executable on the login-shell PATH (a GUI app does not inherit
   the shell PATH) and runs with the login-shell environment, so `HOME`,
-  `PI_CODING_AGENT_DIR`, and other profile variables reach the CLI unchanged
-  except for Antigravity's final private environment described above;
+  `PI_CODING_AGENT_DIR`, and other profile variables reach the CLI unchanged.
   Clovy's own variables (`OS_CLOVY_*`, `OS_JUNE_*`, `OS_ACCOUNTS_*`, `CLOVY_*`,
   `JUNE_*`, `GOOGLE_OAUTH_CLIENT_*`) are removed by `llm::shell_env::cli_environment`, the one filter
   for one-shot calls, `--version` detection, the login-shell capture, and the
-  CLI chat engine; Antigravity then applies its private environment allowlist.
-  Clovy opens native login only on explicit request and owns only its private
-  transport configuration; on
-  Windows see [Windows resolution](#windows-resolution);
+  CLI chat engine. Antigravity additionally strips Git overrides to preserve
+  the workspace boundary described below. For Windows see [Windows resolution](#windows-resolution).
 - starts with `CLOVY_AUTHORSHIP_MARKER` (`[clovy-internal-ai-call]`) alone on
   the first prompt line and sets `CLOVY_ONESHOT=1`; session ingestion skips
   any CLI session whose first prompt's first line is exactly the marker;
 - runs in an empty scratch directory (Antigravity: an app-owned exclusive
-  execution directory with durable native authentication). Where supported, sessions, context files, skills,
+  execution directory). Where supported, sessions, context files, skills,
   and slash commands are off (claude `--no-session-persistence --tools ""
   --setting-sources "" --strict-mcp-config --disable-slash-commands`; pi
   `--no-session --no-tools --no-extensions --no-context-files --no-skills
@@ -457,14 +453,26 @@ argument: its installer ships `agy.exe`.
   resolve wire names only after the engine's managed-server guard; foreign
   origins and unresolved names cannot claim a managed diagnostic.
 - **Antigravity execution context.** `llm::agy::HostContext` is captured from
-  `app_paths::app_data_dir` while the host environment is intact. The SDK's
-  common HOME is `<app_data>/runtime-profiles/agy/home`; XDG directories live
-  there too. Windows also redirects USERPROFILE/APPDATA/LOCALAPPDATA. LoginEnv
-  and the app's global environment remain host-owned. Chat executes in a
+  `app_paths::app_data_dir` while the host environment is intact. Detection, testing, generation and attended
+  chat share the computer login and existing HOME, XDG and Windows profile
+  paths. Authenticate in Antigravity and retry the test if needed. Clovy leaves
+  the previous `runtime-profiles/agy/home` untouched, even if it is malformed.
+  Chat executes in a
   stable app-owned directory keyed by the stored session; each one-shot call
   gets an exclusive disposable directory. A requested personal workspace stays
   in the host gateway's authorization context and is never the SDK's cwd or
   an additional discovery root. Personal coding-agent ingestion is unchanged.
+
+  On macOS with agy 1.5.31 (2026-12-15), global settings and skill
+  directories were visible in the login profile. The CLI does not report
+  which were loaded. Three synthetic provider probes showed no personal
+  tool or MCP execution. An attempted native command returned an error.
+  The schema probe asks agy to submit via its built-in finish mechanism
+  without supplying the answer. The previous prompt alone sometimes led
+  to invalid submissions and no measured schema support. Native transcripts
+  persisted with the Clovy marker in the first user request. The coding
+  agent reader excludes such calls. These observations do not establish
+  that all global extensions are disabled.
 
   A retained OS lease excludes concurrent turns of the same session; separate
   sessions have separate execution directories and grants. Directory/file
@@ -486,15 +494,14 @@ argument: its installer ships `agy.exe`.
   without blocking another attempt in the same session. Existing complete
   boundaries with an outer receipt remain valid without rewriting their proof.
   One-shot cleanup removes only identified files and empty directories, retaining
-  unknown data. Chat/login boundaries remain durable; native authentication and
-  the HOME-based conversation origin are unchanged.
+  unknown data. Chat boundaries remain durable across calls.
 
   Only the owned execution directory receives `.agents/mcp_config.json`: one
   fresh server named `c` plus the unpadded URL-safe base64 encoding of a full
   128-bit UUID nonce (23 characters), the existing absolute `McpLaunch` program
   and `--dir`, a turn token and `timeoutSeconds: 900`. The supported server
   `env` entry supplies the host HOME (and Windows profile paths) to the stdio
-  relay. The SDK retains its private HOME; the relay keeps the existing host
+  relay. The relay keeps the existing host
   identity and debug production-data refusal. It remains a proxy and opens no
   database. No alternate relay bypass or credential export is introduced.
 
@@ -550,7 +557,7 @@ argument: its installer ships `agy.exe`.
   to read them with Clovy's `get_note` tool
   (`chat_engine::with_note_reference_context`); the stored user message is
   unchanged.
-- **Environment.** Except for the private Antigravity context above, the login-shell environment, as for one-shot calls (PATH,
+- **Environment.** The login-shell environment, as for one-shot calls (PATH,
   `HOME`, `PI_CODING_AGENT_DIR`, and the user's other profile variables
   unchanged), minus Clovy's own variables (`OS_CLOVY_*`, `OS_JUNE_*`,
   `OS_ACCOUNTS_*`, `CLOVY_*`, `JUNE_*`, `GOOGLE_OAUTH_CLIENT_*`; for example the
@@ -563,9 +570,10 @@ argument: its installer ships `agy.exe`.
   (`{"engine": "cli", "cli", "conversationId"}`) as soon as it is known, and
   the next message resumes it while the session's previous turns stayed on the
   same CLI. Antigravity also persists `cliProfileId` in this existing JSON;
-  a missing or different profile origin starts a new native conversation with
+  `agy-host-v1:` hashes the app data path and host home. A missing, old
+  (`agy-profile-v1:`) or different origin starts a new native conversation with
   canonical replay, never passes the legacy ID to `--conversation`, and never
-  copies SDK brain/auth data. The next turn in the same private profile resumes
+  copies SDK brain/auth data. The next turn in the same host context resumes
   normally. A CLI that starts a new conversation in a session with earlier
   messages (another engine answered before, or a branch) gets the canonical
   persisted messages, steering, summaries and completed Clovy tool observations,
@@ -758,23 +766,3 @@ through byte for byte; for chat turns see [CLI chat engine](#cli-chat-engine).
 - `cargo test --locked llm::registry` covers the one-time move to the default
   CLI; `cargo test --locked routines` covers a routine on a fake claude under
   the unattended policy, recorded in the routine history.
-
-## Antigravity authentication in Clovy
-
-For an installed Antigravity CLI, Settings offers **Authenticate in Clovy**
-(**Autenticar no Clovy**). `openAntigravityLogin(): Promise<void>` invokes
-`llm_open_agy_login` without a token payload. The command resolves the installed
-program from the real login environment, then opens a new owned OS terminal in
-that same app-owned profile. macOS uses Terminal via `/usr/bin/open`; Windows
-creates the CLI in a new native console with structured argv and an explicit
-child environment. A POSIX launcher is private, contains no inherited provider keys,
-and removes itself after the interactive CLI exits.
-
-The SDK conducts OAuth and consent. Clovy supplies no task prompt, consent
-bypass, API-key route or other CLI. Opening a terminal is not authentication
-success: the button reports opening/errors, and the existing Test action checks
-the provider afterward. First authentication is independent of personal SDK
-login. Closing a chat, Stop, one-shot failure and transport recovery retain the
-SDK's native state. No credential/profile contents belong in review artifacts.
-Native terminal/OAuth and Windows runtime acceptance are performed separately
-by the parent; portable source tests do not qualify them.

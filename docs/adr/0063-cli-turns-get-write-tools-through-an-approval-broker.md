@@ -211,3 +211,14 @@ Clovy writes remain refused by the broker. Sandboxed Codex retains its restricte
 policy. Claude and Antigravity keep their existing flags; `bypassPermissions`,
 `--yolo` and other approval-skipping flags remain prohibited. The trade-off is
 full native Codex authority in return for an explicit unrestricted choice.
+
+## 2026-12-15 addendum on Antigravity authentication
+
+The owner's computer-login decision supersedes the app-owned SDK home and
+terminal login in the November addendum. Existing authentication and shell
+configuration now apply, including personal extensions and billing overrides.
+This removes the second sign-in. Clovy retains its own execution directories,
+Git boundary, temporary workspace MCP transport and broker. One-shot native
+tools and MCP remain denied. The previous home stays untouched and its
+conversation IDs cannot resume across the origin change. The earlier parity
+plan is retired and routines continue to exclude Antigravity.

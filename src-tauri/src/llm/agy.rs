@@ -1,4 +1,4 @@
-//! One app-owned Antigravity profile for chat, one-shot calls and native login.
+//! Antigravity uses the computer login and app-owned execution workspaces.
 //! Authentication belongs to the SDK. Only execution transport is disposable.
 use super::agy_private::{self as private, Directory};
 use crate::mcp_server::McpLaunch;
@@ -98,62 +98,19 @@ impl HostContext {
         let root = profiles
             .child("agy")
             .map_err(|error| at("profile root", error))?;
-        let home = root.child("home")?;
-        // The existing run metadata stores this origin, not a second SDK
-        // identity store. Replacing this home changes its filesystem identity.
-        let origin = serde_json::to_vec(&(self.app_data.as_path(), home.identity()?))?;
-        let id = format!("agy-profile-v1:{:x}", Sha256::digest(origin));
-        // These are discovery roots, not sources of authentication data.
-        for name in [".gemini", ".antigravity", ".agents"] {
-            match std::fs::symlink_metadata(home.path().join(name)) {
-                Ok(m) if m.file_type().is_symlink() || !m.is_dir() => return Err(private::denied()),
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        }
-        let config = home.child(".config")?;
-        let cache = home.child(".cache")?;
-        let local = home.child(".local")?;
-        let data = local.child("share")?;
-        let state = local.child("state")?;
-        let runtime = home.child(".runtime")?;
-        let env = BTreeMap::from([
-            ("HOME".into(), home.path().display().to_string()),
-            (
-                "XDG_CONFIG_HOME".into(),
-                config.path().display().to_string(),
-            ),
-            ("XDG_CACHE_HOME".into(), cache.path().display().to_string()),
-            ("XDG_DATA_HOME".into(), data.path().display().to_string()),
-            ("XDG_STATE_HOME".into(), state.path().display().to_string()),
-            (
-                "XDG_RUNTIME_DIR".into(),
-                runtime.path().display().to_string(),
-            ),
-        ]);
-        #[cfg(windows)]
-        let env = {
-            let mut env = env;
-            let appdata = home.child("appdata")?;
-            env.insert("USERPROFILE".into(), home.path().display().to_string());
-            let (drive, path) = windows_home_parts(home.path())?;
-            env.insert("HOMEDRIVE".into(), drive);
-            env.insert("HOMEPATH".into(), path);
-            env.insert(
-                "APPDATA".into(),
-                appdata.child("roaming")?.path().display().to_string(),
-            );
-            env.insert(
-                "LOCALAPPDATA".into(),
-                appdata.child("local")?.path().display().to_string(),
-            );
-            env
-        };
+        // A different login root or an old private profile must force replay.
+        // Never inspect the legacy home, even to recover its filesystem identity.
+        let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let home = self
+            .relay_env
+            .get(home_key)
+            .or_else(|| self.relay_env.get("APPDATA"))
+            .ok_or_else(private::denied)?;
+        let origin = serde_json::to_vec(&(self.app_data.as_path(), home))?;
+        let id = format!("agy-host-v1:{:x}", Sha256::digest(origin));
         Ok(Profile {
             root,
-            home,
             id,
-            env,
             relay_env: self.relay_env.clone(),
         })
     }
@@ -178,24 +135,11 @@ impl HostContext {
             .child(&Uuid::new_v4().simple().to_string())?;
         Execution::new(profile, directory, true)
     }
-    pub fn login(&self) -> io::Result<Execution> {
-        let profile = self.profile()?;
-        let directory = profile
-            .root
-            .child("workspaces")?
-            .child("login")?
-            .child(&Uuid::new_v4().simple().to_string())?;
-        // The interactive process outlives the app command. Its workspace is
-        // durable until the terminal exits; it contains no turn authority.
-        Execution::new(profile, directory, false)
-    }
 }
 
 struct Profile {
     root: Directory,
-    home: Directory,
     id: String,
-    env: BTreeMap<String, String>,
     relay_env: BTreeMap<String, String>,
 }
 
@@ -471,9 +415,6 @@ impl Execution {
     pub fn profile_id(&self) -> &str {
         &self.profile.id
     }
-    pub fn home(&self) -> &Path {
-        self.profile.home.path()
-    }
     pub fn server(&self) -> Option<&str> {
         self.server.as_deref()
     }
@@ -498,39 +439,8 @@ impl Execution {
             "statusLine":{"enabled":false},"title":{"enabled":false}})
         .to_string()
     }
-    /// Keep OS/process necessities, not user API billing or configuration
-    /// overrides. Native OAuth remains the SDK's own persistent mechanism.
-    pub fn environment(&self, base: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-        let mut env: BTreeMap<_, _> = base
-            .iter()
-            .filter(|(name, _)| {
-                let name = name.to_ascii_uppercase();
-                matches!(
-                    name.as_str(),
-                    "PATH"
-                        | "PATHEXT"
-                        | "SYSTEMROOT"
-                        | "WINDIR"
-                        | "COMSPEC"
-                        | "TEMP"
-                        | "TMP"
-                        | "TMPDIR"
-                        | "LANG"
-                        | "TERM"
-                        | "COLORTERM"
-                        | "TZ"
-                        | "NO_COLOR"
-                        | "DO_NOT_TRACK"
-                ) || name.starts_with("LC_")
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        env.extend(self.profile.env.clone());
-        env
-    }
     pub fn validate(&self) -> io::Result<()> {
         self.profile.root.validate()?;
-        self.profile.home.validate()?;
         self.boundary
             .validate(self.directory.as_ref().ok_or_else(private::denied)?)
     }
@@ -730,28 +640,8 @@ mod discovery_tests;
 #[path = "agy_boundary_tests.rs"]
 mod boundary_tests;
 
-#[cfg(windows)]
-fn windows_home_parts(home: &Path) -> io::Result<(String, String)> {
-    use std::path::{Component, Prefix};
-    let Some(Component::Prefix(prefix)) = home.components().next() else {
-        return Err(private::denied());
-    };
-    let drive = match prefix.kind() {
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => format!("{}:", char::from(letter)),
-        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
-            "\\\\{}\\{}",
-            server.to_string_lossy(),
-            share.to_string_lossy()
-        ),
-        _ => return Err(private::denied()),
-    };
-    let path = home
-        .strip_prefix(prefix.as_os_str())
-        .map_err(|_| private::denied())?
-        .to_string_lossy()
-        .replace('/', "\\");
-    if !path.starts_with('\\') {
-        return Err(private::denied());
-    }
-    Ok((drive, path))
+/// Keep the workspace's empty Git root authoritative even in a login
+/// shell that explicitly points Git at a different repository.
+pub(crate) fn restrict_discovery(env: &mut BTreeMap<String, String>) {
+    env.retain(|key, _| !key.to_ascii_uppercase().starts_with("GIT_"));
 }
