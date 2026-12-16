@@ -287,6 +287,18 @@ fn root_label(path: &Path) -> String {
     )
 }
 
+// Drive both rowid lookups from visible sessions. Unary + keeps SQLite from
+// scanning the entire retention window via idx_frames_captured_at per session.
+// Both timestamps are stored and bound as text.
+const SESSION_FRAMES_SQL: &str =
+    "SELECT s.id,f.captured_at,f.window_title,f.browser_url,d.document_ref
+     FROM json_each(?) j
+     CROSS JOIN timeline_sessions s ON s.id = j.value
+     CROSS JOIN frames f ON f.id BETWEEN s.first_frame_id AND s.last_frame_id
+     LEFT JOIN frame_documents d ON d.frame_id = f.id
+     WHERE +f.captured_at >= ? AND +f.captured_at < ?
+     ORDER BY s.id, f.captured_at, f.id";
+
 // A session can contain several documents/pages. Keep just the changes in
 // their observed order instead of matching every frame to the dominant title.
 async fn input(
@@ -307,22 +319,15 @@ async fn input(
     let mut changes: HashMap<i64, Vec<(i64, Context)>> = HashMap::new();
     let mut roots = HashMap::new();
     if contextual(settings) && !sessions.is_empty() {
-        let mut rows = query(
-            "SELECT s.id,f.captured_at,f.window_title,f.browser_url,d.document_ref
-      FROM timeline_sessions s CROSS JOIN frames f ON f.id BETWEEN s.first_frame_id AND s.last_frame_id
-      LEFT JOIN frame_documents d ON d.frame_id=f.id
-      WHERE s.started_at<? AND s.ended_at>? AND f.captured_at>=? AND f.captured_at<? ORDER BY s.id,f.captured_at,f.id",
-        )
-        .bind(timestamp(to))
-        .bind(timestamp(from))
-        .bind(timestamp(view.evidence_floor))
-        .bind(timestamp(to))
-        .fetch(store.pool());
+        let mut session_ids: Vec<_> = sessions.keys().copied().collect();
+        session_ids.sort_unstable();
+        let mut rows = query(SESSION_FRAMES_SQL)
+            .bind(serde_json::to_string(&session_ids).map_err(|_| invalid())?)
+            .bind(timestamp(view.evidence_floor))
+            .bind(timestamp(to))
+            .fetch(store.pool());
         while let Some(r) = rows.try_next().await? {
             let id = r.get(0);
-            if !sessions.contains_key(&id) {
-                continue;
-            }
             let Some(at) = parse_time(r.get(1)) else {
                 continue;
             };
@@ -987,4 +992,137 @@ pub async fn activity_edit(
         );
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activity::{key::MemoryKeyStore, store::ACTIVITY_DB_FILE};
+    use chrono::{Duration, TimeZone};
+
+    async fn fixture() -> (tempfile::TempDir, ActivityStore, DateTime<Utc>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ActivityStore::open(
+            &dir.path().join(ACTIVITY_DB_FILE),
+            &MemoryKeyStore::default(),
+        )
+        .await
+        .unwrap();
+        let midnight = Utc.with_ymd_and_hms(2026, 10, 2, 0, 0, 0).unwrap();
+        for (offset, title) in [
+            (-2, "expired"),
+            (-1, "retained"),
+            (1, "new"),
+            (2, "end"),
+            (0, "hidden"),
+        ] {
+            query("INSERT INTO frames(captured_at,app_name,window_title,text_source) VALUES(?,'Editor',?,'none')")
+                .bind(timestamp(midnight + Duration::seconds(offset)))
+                .bind(title)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        for (first, last) in [(1, 4), (5, 5)] {
+            query("INSERT INTO timeline_sessions(app_name,started_at,ended_at,duration_ms,first_frame_id,last_frame_id,frame_count,status,category)
+                   VALUES('Editor',?,?,4000,?,?,?,'closed','coding')")
+                .bind(timestamp(midnight - Duration::seconds(2)))
+                .bind(timestamp(midnight + Duration::seconds(2)))
+                .bind(first)
+                .bind(last)
+                .bind(last - first + 1)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        (dir, store, midnight)
+    }
+
+    #[tokio::test]
+    async fn session_frames_use_primary_keys_with_and_without_statistics() {
+        let (_dir, store, midnight) = fixture().await;
+        let mut conn = store.pool().acquire().await.unwrap();
+        // Model retained history: on a two-session toy database ANALYZE can
+        // make a full scan cheaper than a lookup, regardless of the query.
+        query("WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<1024)
+               INSERT INTO frames(captured_at,app_name,text_source) SELECT ?, 'Editor', 'none' FROM history")
+            .bind(timestamp(midnight - Duration::days(1)))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        query("INSERT INTO timeline_sessions(app_name,started_at,ended_at,duration_ms,first_frame_id,last_frame_id,frame_count,status,category)
+               SELECT app_name,captured_at,captured_at,0,id-7,id,8,'closed','coding'
+               FROM frames WHERE id > 5 AND (id - 5) % 8 = 0")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN {SESSION_FRAMES_SQL}");
+        for analyzed in [false, true] {
+            if analyzed {
+                query("ANALYZE").execute(&mut *conn).await.unwrap();
+            }
+            let rows = query(&sql)
+                .bind("[1]")
+                .bind(timestamp(midnight - Duration::seconds(1)))
+                .bind(timestamp(midnight + Duration::seconds(2)))
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+            let plan = rows
+                .iter()
+                .map(|r| r.get::<&str, _>("detail"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            eprintln!("ANALYZE={analyzed}\n{plan}");
+            for alias in ["s", "f", "d"] {
+                assert!(
+                    plan.contains(&format!("SEARCH {alias} USING INTEGER PRIMARY KEY")),
+                    "{plan}"
+                );
+            }
+            assert!(
+                !plan.contains("SCAN s") && !plan.contains("idx_frames_captured_at"),
+                "{plan}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn session_frames_keep_only_visible_retained_context_across_midnight() {
+        let (_dir, store, from) = fixture().await;
+        let to = from + Duration::seconds(2);
+        let floor = from - Duration::seconds(1);
+        let mut view = TimelineView {
+            evidence_floor: floor,
+            sessions: timeline::db::sessions_between(&store, from, to)
+                .await
+                .unwrap(),
+            ..Default::default()
+        };
+        view.sessions.retain(|s| s.id == 1);
+        view.report.coverage.from_ms = from.timestamp_millis();
+        view.report.coverage.to_ms = to.timestamp_millis();
+        view.report.owned = vec![(1, from.timestamp_millis(), to.timestamp_millis())];
+        let data = input(
+            &store,
+            &ActivitySettings::default(),
+            &view,
+            &Plan::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(data.facts.len(), 2);
+        assert_eq!(data.facts[0].context.title.as_deref(), Some("retained"));
+        assert_eq!(data.facts[1].context.title.as_deref(), Some("new"));
+
+        let rows = query(SESSION_FRAMES_SQL)
+            .bind("[1]")
+            .bind(timestamp(floor))
+            .bind(timestamp(to))
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+        let titles: Vec<&str> = rows.iter().map(|r| r.get(2)).collect();
+        assert_eq!(titles, ["retained", "new"]);
+    }
 }

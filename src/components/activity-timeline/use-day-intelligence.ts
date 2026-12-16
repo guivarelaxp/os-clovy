@@ -39,6 +39,7 @@ export function useDayIntelligence(day: string): DayIntelligenceState {
     error: null,
   });
   const latest = useRef(0);
+  const queued = useRef(false);
   const currentDay = useRef(day);
   currentDay.current = day;
   const loadCurrent = useRef<(privacy?: boolean) => void>(() => {});
@@ -46,7 +47,14 @@ export function useDayIntelligence(day: string): DayIntelligenceState {
 
   useEffect(() => {
     let active = true;
+    let inFlight = false;
     const load = async () => {
+      if (!active) return;
+      if (inFlight) {
+        queued.current = true;
+        return;
+      }
+      inFlight = true;
       const request = ++latest.current;
       try {
         const data = await dayIntelligence(day);
@@ -66,11 +74,20 @@ export function useDayIntelligence(day: string): DayIntelligenceState {
             error: message,
           }));
         }
+      } finally {
+        inFlight = false;
+        if (active && queued.current) {
+          queued.current = false;
+          void load();
+        }
       }
     };
     loadCurrent.current = (privacy) => {
       if (!active) return;
-      if (privacy) setState({ day, data: null, loaded: false, error: null });
+      if (privacy) {
+        latest.current++;
+        setState({ day, data: null, loaded: false, error: null });
+      }
       void load();
     };
     void load();
@@ -78,11 +95,12 @@ export function useDayIntelligence(day: string): DayIntelligenceState {
     void onDayIntelligenceUpdated((payload) => {
       if (payload.day === day) void load();
     }).then((unlisten) => (active ? cleanups.push(unlisten) : unlisten()));
-    void onActivityTimelineUpdated((privacy) => loadCurrent.current(privacy)).then((unlisten) =>
-      active ? cleanups.push(unlisten) : unlisten(),
-    );
+    void onActivityTimelineUpdated((privacy) => {
+      if (active) loadCurrent.current(privacy);
+    }).then((unlisten) => (active ? cleanups.push(unlisten) : unlisten()));
     return () => {
       active = false;
+      queued.current = false;
       for (const cleanup of cleanups) cleanup();
     };
   }, [day]);
@@ -92,6 +110,7 @@ export function useDayIntelligence(day: string): DayIntelligenceState {
     (data: DayIntelligenceDto) => {
       if (currentDay.current !== day) return;
       latest.current++;
+      queued.current = false;
       setState({ day, data, loaded: true, error: null });
     },
     [day],

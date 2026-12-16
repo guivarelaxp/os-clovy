@@ -43,7 +43,7 @@ use db::{
 };
 use stats::TimelineStatsDto;
 
-/// Emitted after an ETL pass wrote sessions or gaps.
+/// Emitted after background ETL changes or explicit activity mutations.
 pub const TIMELINE_EVENT: &str = "clovy://activity-timeline";
 /// How often the background pass runs once caught up.
 const PASS_INTERVAL: StdDuration = StdDuration::from_secs(30);
@@ -742,17 +742,32 @@ async fn meeting_window_start(
         .fold(now, DateTime::min))
 }
 
-/// One pass of at most `max_frames`, with the caller holding `PASS_LOCK`;
-/// tells the frontend when it changed something.
+enum PassKind {
+    BeforeRead,
+    Background,
+}
+
+impl PassKind {
+    fn should_notify(&self, changed: bool) -> bool {
+        matches!(self, Self::Background) && changed
+    }
+}
+
+/// One bounded pass under `PASS_LOCK`. A read must not trigger another read
+/// through the frontend's timeline listener.
 async fn pass_locked(
     app: &AppHandle,
     store: &ActivityStore,
-    max_frames: usize,
+    kind: PassKind,
 ) -> Result<etl::PassReport, StoreError> {
     let now = Utc::now();
     let meetings = meeting_intervals(app, meeting_window_start(store, now).await?).await;
+    let max_frames = match kind {
+        PassKind::BeforeRead => FOREGROUND_FRAMES,
+        PassKind::Background => BACKGROUND_FRAMES,
+    };
     let report = etl::run_pass_bounded(store, now, &meetings, max_frames).await?;
-    if report.changed {
+    if kind.should_notify(report.changed) {
         let _ = app.emit(TIMELINE_EVENT, serde_json::json!({ "changed": true }));
     }
     Ok(report)
@@ -764,7 +779,7 @@ pub async fn refresh_before_read(app: &AppHandle, store: &ActivityStore) {
     let Ok(_guard) = PASS_LOCK.try_lock() else {
         return;
     };
-    if let Err(error) = pass_locked(app, store, FOREGROUND_FRAMES).await {
+    if let Err(error) = pass_locked(app, store, PassKind::BeforeRead).await {
         tracing::warn!(%error, "activity timeline pass failed before a read");
     }
 }
@@ -792,7 +807,7 @@ pub fn start(app: AppHandle, shared: Arc<ActivityShared>, data_dir: PathBuf) {
                 }
                 let result = {
                     let _guard = PASS_LOCK.lock().await;
-                    pass_locked(&app, &store, BACKGROUND_FRAMES).await
+                    pass_locked(&app, &store, PassKind::Background).await
                 };
                 if let Err(error) = blocks::settle(&store, Utc::now()).await {
                     tracing::warn!(%error,"intentional session update failed");
@@ -1052,6 +1067,14 @@ mod view_tests {
     use crate::activity::store::{NewFrame, PauseReason, TextSource, ACTIVITY_DB_FILE};
     use builder::GapKind;
     use chrono::TimeZone;
+
+    #[test]
+    fn only_changed_background_passes_notify_timeline_listeners() {
+        assert!(PassKind::Background.should_notify(true));
+        assert!(!PassKind::Background.should_notify(false));
+        assert!(!PassKind::BeforeRead.should_notify(true));
+        assert!(!PassKind::BeforeRead.should_notify(false));
+    }
 
     fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 10, 1, hour, minute, second)

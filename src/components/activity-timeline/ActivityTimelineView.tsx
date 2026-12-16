@@ -95,14 +95,14 @@ export function ActivityTimelineView({ onNavigateToSettings }: ActivityTimelineV
   // Heartbeats with the same policy must not remount the explorer.
   const policy = JSON.stringify(status?.settings);
   const priorPolicy = useRef<string | undefined>(undefined);
-  const reload = useRef<(() => Promise<void>) | undefined>(undefined);
+  const reload = useRef<((privacy?: boolean) => Promise<void>) | undefined>(undefined);
   useEffect(() => {
     if (!policy) return;
     if (priorPolicy.current !== undefined && policy !== priorPolicy.current) {
       setSelection(null);
       setTimeline(null);
       setLoading(true);
-      void reload.current?.();
+      void reload.current?.(true);
     }
     priorPolicy.current = policy;
   }, [policy]);
@@ -134,7 +134,7 @@ export function ActivityTimelineView({ onNavigateToSettings }: ActivityTimelineV
     setTimeline(null);
     setLoading(true);
 
-    const load = async () => {
+    const read = async () => {
       const request = ++version;
       try {
         const res = await activityTimeline(currentRange);
@@ -153,19 +153,38 @@ export function ActivityTimelineView({ onNavigateToSettings }: ActivityTimelineV
       }
     };
 
+    let inFlight: Promise<void> | undefined;
+    let queued = false;
+    const load = (privacy = false): Promise<void> => {
+      // Revoke the pending response immediately, even when its replacement must wait.
+      if (privacy) version++;
+      if (inFlight) {
+        queued = true;
+        return inFlight;
+      }
+      inFlight = read().finally(() => {
+        inFlight = undefined;
+        if (active && queued) {
+          queued = false;
+          return load();
+        }
+      });
+      return inFlight;
+    };
     reload.current = load;
     void load();
 
     // Listen to background ETL completion events
     let unlisten: (() => void) | undefined;
     void onActivityTimelineUpdated((privacy) => {
+      if (!active) return;
       if (privacy) {
         setSelection(null);
         setTimeline(null);
         setLoading(true);
         invalidate((version) => version + 1);
       }
-      void load();
+      void load(privacy);
     }).then((fn) => {
       if (active) unlisten = fn;
       else fn();

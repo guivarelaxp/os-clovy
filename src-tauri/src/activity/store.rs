@@ -37,6 +37,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Capture writes, the timeline ETL transaction, and timeline/agent reads can
 /// overlap; SQLite still serializes the writers (WAL, busy timeout).
 const MAX_CONNECTIONS: u32 = 4;
+// A negative cache_size is in KiB. SQLite allocates pages on demand per connection.
+const CACHE_SIZE_KIB: i64 = -16_384;
 /// SQLite's primary result code for "file is not a database", which is how
 /// SQLCipher reports a wrong key.
 const SQLITE_NOTADB: &str = "26";
@@ -794,6 +796,7 @@ impl ActivityStore {
             .create_if_missing(true)
             .pragma("key", key_pragma.as_str().to_owned())
             .pragma("secure_delete", "ON")
+            .pragma("cache_size", CACHE_SIZE_KIB.to_string())
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
             .busy_timeout(BUSY_TIMEOUT);
@@ -1976,6 +1979,7 @@ mod tests {
             ("PRAGMA auto_vacuum", 2),
             ("PRAGMA foreign_keys", 1),
             ("PRAGMA busy_timeout", 5_000),
+            ("PRAGMA cache_size", -16_384),
         ] {
             let value: i64 = query_scalar(pragma)
                 .fetch_one(&mut *connection)

@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,6 +44,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { ActivityTimelineView } from "../components/activity-timeline/ActivityTimelineView";
+import { useDayIntelligence } from "../components/activity-timeline/use-day-intelligence";
 import { ActivitySettingsSection } from "../components/settings/ActivitySettingsSection";
 import { applyInterfaceLocale } from "../i18n/locale";
 import { ACTIVITY_STATE_EVENT } from "../lib/activity-capture";
@@ -73,6 +82,23 @@ async function settleListeners() {
   });
 }
 
+function deliverTimeline(privacy = false) {
+  for (const listener of listeners.filter((l) => l.event === ACTIVITY_TIMELINE_EVENT)) {
+    listener.deliver({ payload: { privacy } });
+  }
+}
+
+function pendingReads(command: string) {
+  const reads: ((value: unknown) => void)[] = [];
+  invokeMock.mockImplementation(async (cmd: string) => {
+    if (cmd === command) return new Promise((resolve) => reads.push(resolve));
+    if (cmd === "activity_status") {
+      return { supported: true, settings: { enabled: true }, state: { kind: "active" } };
+    }
+  });
+  return reads;
+}
+
 describe("Today view lifecycle", () => {
   beforeEach(() => {
     applyInterfaceLocale("en");
@@ -86,6 +112,98 @@ describe("Today view lifecycle", () => {
     cleanup();
     vi.useRealTimers();
     vi.clearAllMocks();
+  });
+
+  it.each([
+    "activity_timeline",
+    "day_intelligence_day",
+  ])("queues one %s rerun per burst and drops pending work on unmount", async (command) => {
+    const reads = pendingReads(command);
+    const { unmount } = render(<ActivityTimelineView />);
+    const response = command === "activity_timeline" ? readyTimeline : null;
+    act(() => {
+      deliverTimeline();
+      deliverTimeline();
+      deliverTimeline();
+    });
+    expect(reads).toHaveLength(1);
+    await act(async () => reads[0](response));
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[1](response));
+    expect(reads).toHaveLength(2);
+    act(() => {
+      deliverTimeline();
+      deliverTimeline();
+    });
+    unmount();
+    await act(async () => reads[2](response));
+    expect(reads).toHaveLength(3);
+  });
+
+  it.each([
+    "privacy",
+    "policy",
+  ])("coalesces timeline reads and discards the response before a %s change", async (change) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const reads = pendingReads("activity_timeline");
+    const { container } = render(<ActivityTimelineView />);
+    await act(async () => reads[0](readyTimeline));
+    fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
+    expect(screen.getAllByText("Visual Studio Code").length).toBeGreaterThan(0);
+    act(() => {
+      deliverTimeline();
+      deliverTimeline();
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(reads).toHaveLength(2);
+    act(() => {
+      if (change === "privacy") deliverTimeline(true);
+      else
+        listeners
+          .find((l) => l.event === ACTIVITY_STATE_EVENT)
+          ?.deliver({
+            payload: { supported: true, settings: { enabled: false }, state: { kind: "active" } },
+          });
+      deliverTimeline();
+    });
+    expect(reads).toHaveLength(2);
+    expect(screen.queryByText("Visual Studio Code")).toBeNull();
+    await act(async () => reads[1](readyTimeline));
+    expect(reads).toHaveLength(3);
+    expect(screen.queryByText("Visual Studio Code")).toBeNull();
+    expect(container.querySelector(".timeline-loading-state")).toBeInTheDocument();
+    await act(async () => reads[2]({ ...readyTimeline, sessions: [] }));
+    expect(container.querySelector(".timeline-loading-state")).toBeNull();
+    expect(reads).toHaveLength(3);
+  });
+
+  it("coalesces day intelligence reads across a privacy change without exposing stale data", async () => {
+    const reads = pendingReads("day_intelligence_day");
+    const { result } = renderHook(() => useDayIntelligence("2026-10-02"));
+    const previous = { day: "2026-10-02", workstreams: [] };
+    await act(async () => reads[0](previous));
+    expect(result.current.data).toEqual(previous);
+    act(() => {
+      deliverTimeline();
+      deliverTimeline();
+      result.current.reload();
+    });
+    expect(reads).toHaveLength(2);
+    act(() => {
+      deliverTimeline(true);
+      deliverTimeline();
+    });
+    expect(result.current.data).toBeNull();
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[1](previous));
+    expect(reads).toHaveLength(3);
+    expect(result.current.data).toBeNull();
+    expect(result.current.loaded).toBe(false);
+    const fresh = { ...previous, summary: null };
+    await act(async () => reads[2](fresh));
+    expect(result.current.data).toEqual(fresh);
+    expect(result.current.loaded).toBe(true);
+    expect(reads).toHaveLength(3);
   });
 
   it("clears the open detail and reloads the selected period when activity policy changes", async () => {
