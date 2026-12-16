@@ -37,7 +37,7 @@ if (devAppIdentity.identifier !== defaultIdentity.identifier) {
 // macOS keeps the grants of the dev app bundle and its helpers across restarts
 // and rebuilds only while every build is signed by the same certificate
 // (docs/development.md). Resolve it once and hand the same SHA-1 to the
-// Computer use helper, build.rs, and the runner that signs the app bundle.
+// Local transcriber, build.rs, and the runner that signs the app bundle.
 let devSigningIdentity;
 let windowsDevRunner;
 if (process.platform === "darwin") {
@@ -49,7 +49,6 @@ if (process.platform === "darwin") {
     process.exit(1);
   }
 
-  // Cargo validates bundled resources while preparing the Computer use driver.
   // The Swift helper must exist before that first Cargo invocation on a fresh checkout.
   const localPrepare = spawnSync(
     process.execPath,
@@ -66,47 +65,9 @@ if (process.platform === "darwin") {
     },
   );
   if (localPrepare.status !== 0) process.exit(localPrepare.status ?? 1);
-
-  const browserPrepare = spawnSync(
-    process.execPath,
-    [resolve(SCRIPT_DIR, "prepare-agent-browser.mjs")],
-    {
-      cwd: ROOT_DIR,
-      env: { ...process.env, [DEV_SIGNING_IDENTITY_ENV]: devSigningIdentity },
-      stdio: "inherit",
-    },
-  );
-  if (browserPrepare.status !== 0) process.exit(browserPrepare.status ?? 1);
-
-  const prepare = spawnSync(process.execPath, [resolve(SCRIPT_DIR, "prepare-computer-use.mjs")], {
-    cwd: ROOT_DIR,
-    env: {
-      ...process.env,
-      ...(developerDir ? { DEVELOPER_DIR: developerDir } : {}),
-      CLOVY_DEV_APP_IDENTIFIER: devAppIdentity.identifier,
-      [DEV_SIGNING_IDENTITY_ENV]: devSigningIdentity,
-    },
-    stdio: "inherit",
-  });
-  if (prepare.status !== 0) process.exit(prepare.status ?? 1);
-}
-
-if (process.platform !== "darwin") {
-  const browserPrepare = spawnSync(
-    process.execPath,
-    [resolve(SCRIPT_DIR, "prepare-agent-browser.mjs")],
-    { cwd: ROOT_DIR, stdio: "inherit" },
-  );
-  if (browserPrepare.status !== 0) process.exit(browserPrepare.status ?? 1);
 }
 
 if (process.platform === "win32") {
-  const prepare = spawnSync(process.execPath, [resolve(SCRIPT_DIR, "prepare-computer-use.mjs")], {
-    cwd: ROOT_DIR,
-    env: { ...process.env, CLOVY_DEV_APP_IDENTIFIER: devAppIdentity.identifier },
-    stdio: "inherit",
-  });
-  if (prepare.status !== 0) process.exit(prepare.status ?? 1);
   const runnerDirectory = resolve(ROOT_DIR, ".tauri-helper");
   mkdirSync(runnerDirectory, { recursive: true });
   windowsDevRunner = resolve(runnerDirectory, "windows-dev-runner.exe");

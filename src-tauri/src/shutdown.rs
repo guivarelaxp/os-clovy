@@ -32,33 +32,6 @@ const _: () = assert!(
         >= crate::note_save_flush::NOTE_SAVE_FLUSH_TIMEOUT_MS + CLI_SHUTDOWN_BUDGET_MS
 );
 
-/// One absolute deadline shared by every leaf in a supervised cleanup run.
-///
-/// A leaf that has to wait for ownership stays on the cleanup worker's call
-/// stack until this deadline. That makes the supervisor account for the wait:
-/// successful cleanup delays finalization, while an expired deadline produces
-/// an explicit leaf fallback instead of an untracked retry thread.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ShutdownDeadline {
-    expires_at: Instant,
-}
-
-impl ShutdownDeadline {
-    pub(crate) fn after(timeout: Duration) -> Self {
-        Self {
-            expires_at: Instant::now() + timeout,
-        }
-    }
-
-    pub(crate) fn remaining(self) -> Duration {
-        self.expires_at.saturating_duration_since(Instant::now())
-    }
-
-    pub(crate) fn try_lock<'a, T>(self, mutex: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
-        try_lock_for(mutex, self.remaining())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShutdownTarget {
     Exit(i32),
@@ -236,12 +209,11 @@ pub(crate) fn handle_exit_requested(
 pub(crate) fn handle_exit(app: &tauri::AppHandle) {
     let coordinator = app.state::<ShutdownCoordinator>();
     let cleanup_app = app.clone();
-    let cleanup_deadline = ShutdownDeadline::after(EXIT_FALLBACK_DEADLINE);
     match run_bounded_cleanup_if_idle(
         &coordinator,
         ShutdownTarget::Exit(0),
         EXIT_FALLBACK_DEADLINE,
-        move || tauri::async_runtime::block_on(run_cleanup(&cleanup_app, cleanup_deadline)),
+        move || tauri::async_runtime::block_on(run_cleanup(&cleanup_app)),
     ) {
         BoundedCleanupResult::Completed => {
             tracing::info!("completed last-chance cleanup from RunEvent::Exit");
@@ -285,9 +257,8 @@ pub(crate) fn prepare_for_updater_exit(app: &tauri::AppHandle) -> Result<(), App
     let cleanup_app = app.clone();
     match coordinator.begin(ShutdownTarget::Restart) {
         BeginShutdown::Started(target) => {
-            let cleanup_deadline = ShutdownDeadline::after(UPDATER_AGGREGATE_DEADLINE);
             let outcome = run_bounded_cleanup(UPDATER_AGGREGATE_DEADLINE, move || {
-                tauri::async_runtime::block_on(run_updater_cleanup(&cleanup_app, cleanup_deadline))
+                tauri::async_runtime::block_on(run_updater_cleanup(&cleanup_app))
             });
             match outcome {
                 // Stay in Running until the updater's on_before_exit callback.
@@ -340,8 +311,8 @@ pub(crate) fn cancel_updater_exit(app: &tauri::AppHandle) {
 }
 
 #[cfg(windows)]
-async fn run_updater_cleanup(app: &tauri::AppHandle, deadline: ShutdownDeadline) -> CleanupOutcome {
-    let outcome = run_cleanup(app, deadline).await;
+async fn run_updater_cleanup(app: &tauri::AppHandle) -> CleanupOutcome {
+    let outcome = run_cleanup(app).await;
     if outcome != CleanupOutcome::Completed {
         return outcome;
     }
@@ -364,10 +335,9 @@ fn request(app: &tauri::AppHandle, requested: ShutdownTarget) -> Result<(), AppE
 
     let cleanup_app = app.clone();
     let final_app = app.clone();
-    let cleanup_deadline = ShutdownDeadline::after(SHUTDOWN_AGGREGATE_DEADLINE);
     spawn_supervised_shutdown(
         SHUTDOWN_AGGREGATE_DEADLINE,
-        move || tauri::async_runtime::block_on(run_cleanup(&cleanup_app, cleanup_deadline)),
+        move || tauri::async_runtime::block_on(run_cleanup(&cleanup_app)),
         move |outcome| {
             match outcome {
                 Some(CleanupOutcome::Completed) => {
@@ -421,25 +391,21 @@ where
         .map(|_| ())
 }
 
-async fn run_cleanup(app: &tauri::AppHandle, deadline: ShutdownDeadline) -> CleanupOutcome {
+async fn run_cleanup(app: &tauri::AppHandle) -> CleanupOutcome {
     // Renderer autosaves must drain while the webview and command runtime are
     // still alive. Keep this ordered before native child-process teardown.
     if !crate::note_save_flush::request(app).await {
         return CleanupOutcome::NoteSaveFlushFailed;
     }
 
-    if let Some(browser) = app.try_state::<std::sync::Arc<crate::browser_broker::BrowserBroker>>() {
-        browser.terminate_sessions(deadline);
-    }
     crate::providers::local_transcriber::shutdown().await;
     let dictation_app = app.clone();
     let dictation =
         tauri::async_runtime::spawn_blocking(move || crate::dictation::stop_helper(&dictation_app));
-    let computer_use = crate::computer_use::shutdown(app);
     // CLI chat turns run in their own process groups, which application exit
     // does not reach: stop them and wait before exiting or restarting.
     let chat_engines = app.state::<crate::chat_engine::ChatEngineHost>();
-    let (dictation_result, (), ()) = tokio::join!(dictation, computer_use, chat_engines.shutdown());
+    let (dictation_result, ()) = tokio::join!(dictation, chat_engines.shutdown());
     if let Err(error) = dictation_result {
         tracing::warn!(%error, "dictation shutdown worker could not be joined");
     }
@@ -529,14 +495,6 @@ pub(crate) fn try_lock_for<T>(mutex: &Mutex<T>, timeout: Duration) -> Option<Mut
             Err(TryLockError::WouldBlock) => return None,
         }
     }
-}
-
-/// Acquires an async mutex with a shutdown-only deadline.
-pub(crate) async fn lock_async_for<T>(
-    mutex: &tokio::sync::Mutex<T>,
-    timeout: Duration,
-) -> Option<tokio::sync::MutexGuard<'_, T>> {
-    tokio::time::timeout(timeout, mutex.lock()).await.ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

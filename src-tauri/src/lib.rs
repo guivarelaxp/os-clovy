@@ -9,25 +9,9 @@ pub mod app_paths;
 pub mod app_preferences;
 pub mod approval_broker;
 pub mod audio;
-pub mod browser;
-mod browser_broker;
 pub mod chat_engine;
-pub mod claude_projects;
 pub mod coding_agents;
 pub mod commands;
-pub mod computer_use;
-#[allow(dead_code)] // Shared by the native helper and desktop ownership paths.
-mod computer_use_cancel;
-mod computer_use_cursor;
-#[cfg(target_os = "macos")]
-#[allow(dead_code)] // Permission entry points are used by the helper binary.
-mod computer_use_macos;
-mod computer_use_owned_runtime;
-mod computer_use_permission_drag;
-mod computer_use_policy;
-#[cfg(target_os = "windows")]
-#[allow(dead_code)] // Native server and client share the same audited module.
-mod computer_use_windows;
 pub mod connectors;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod credentials;
@@ -37,8 +21,6 @@ pub mod dictation;
 #[cfg(any(target_os = "macos", test))]
 mod dictation_output_duck;
 pub mod domain;
-pub mod experimental_settings;
-pub mod feature_flags;
 mod filesystem;
 pub(crate) mod hide_console;
 mod http_client;
@@ -61,7 +43,6 @@ pub mod notifications;
 pub mod obsidian;
 mod process_group;
 pub mod providers;
-pub mod routines;
 mod shutdown;
 mod system_browser;
 pub mod theme_icon;
@@ -71,9 +52,9 @@ pub mod update_gate;
 pub mod updates;
 
 use serde::Deserialize;
+use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 use std::sync::OnceLock;
-use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Listener, Manager};
 
 const CLOSE_TAB_MENU_ID: &str = "close_tab";
@@ -220,43 +201,13 @@ pub fn run() {
             agent_sessions::api::read_agent_artifact_preview,
             agent_sessions::api::read_agent_artifact_text,
             agent_sessions::api::download_agent_artifact,
-            agent_sessions::api::list_agent_skills,
-            agent_sessions::api::read_agent_skill,
-            agent_sessions::api::update_agent_skill,
-            agent_sessions::api::set_agent_skill_enabled,
             agent_sessions::persona::clovy_persona,
             agent_sessions::persona::set_clovy_persona,
             agent_recorder::resolve_agent_recorder_request,
             agent_recorder::validate_agent_recorder_request,
             dictation::claim_agent_dictation_delivery,
-            browser_broker::browser_access_get,
-            browser_broker::browser_access_set,
-            browser_broker::browser_sessions,
-            browser_broker::browser_human_takeover,
-            browser_broker::browser_resume_control,
-            browser_broker::browser_stop_session,
-            agent_mcp::list_agent_mcp_servers,
-            agent_mcp::create_agent_mcp_server,
-            agent_mcp::update_agent_mcp_server,
-            agent_mcp::delete_agent_mcp_server,
-            agent_mcp::test_agent_mcp_server,
-            agent_mcp::connect_agent_mcp_oauth,
-            agent_mcp::cancel_agent_mcp_oauth,
-            agent_mcp::disconnect_agent_mcp_oauth,
-            routines::list_agent_routines,
-            routines::create_agent_routine,
-            routines::update_agent_routine,
-            routines::pause_agent_routine,
-            routines::resume_agent_routine,
-            routines::trigger_agent_routine,
-            routines::delete_agent_routine,
-            routines::list_agent_routine_runs,
-            routines::routine_browser_access_get,
-            routines::routine_browser_access_set,
             commands::app_preferences_get,
             commands::app_preferences_set,
-            commands::experimental_flags_get,
-            commands::experimental_flags_set,
             commands::create_note,
             commands::list_notes,
             commands::get_note,
@@ -266,8 +217,6 @@ pub fn run() {
             commands::delete_note,
             commands::delete_notes,
             commands::create_folder,
-            commands::discover_claude_projects,
-            commands::import_claude_projects,
             commands::list_folders,
             commands::delete_folder,
             commands::rename_folder,
@@ -287,14 +236,6 @@ pub fn run() {
             commands::create_dictionary_entry,
             commands::update_dictionary_entry,
             commands::delete_dictionary_entry,
-            commands::list_memories,
-            commands::create_memory,
-            commands::update_memory,
-            commands::delete_memory,
-            commands::set_folder_instructions,
-            commands::set_folder_memory_disabled,
-            commands::memory_settings,
-            commands::set_memory_enabled,
             commands::check_recording_source_readiness,
             commands::open_privacy_settings,
             commands::reveal_path,
@@ -339,7 +280,6 @@ pub fn run() {
             dictation::latest_dictation_event,
             notifications::send_app_notification,
             notifications::agent_open_ready,
-            notifications::routine_open_ready,
             notifications::today_open_ready,
             meeting_detection::queue_meeting_start_request,
             meeting_detection::pending_meeting_start_request,
@@ -390,24 +330,9 @@ pub fn run() {
             connectors::commands::notion_connector_cancel_connect,
             connectors::commands::notion_connector_disconnect,
             connectors::commands::notion_connector_list_tools,
-            connectors::commands::routine_trust_get,
-            connectors::commands::routine_trust_set,
-            connectors::commands::routine_trust_record_run,
-            connectors::commands::connector_triggers_list,
-            connectors::commands::connector_trigger_set,
-            connectors::commands::connector_trigger_delete,
             connectors::approvals::connector_approvals_pending,
             connectors::approvals::connector_approval_respond,
             connectors::approvals::connector_approvals_respond_all,
-            computer_use::computer_use_status,
-            computer_use::set_computer_use_grant,
-            computer_use::computer_use_request_permissions,
-            computer_use_permission_drag::set_computer_use_permission_drag_bounds,
-            computer_use::computer_use_stop,
-            computer_use::computer_use_begin_run,
-            computer_use::computer_use_end_run,
-            computer_use::computer_use_approvals_pending,
-            computer_use::computer_use_approval_respond,
             updates::updates_enabled,
             updates::fetch_update,
             updates::install_update,
@@ -441,13 +366,10 @@ pub fn run() {
         .manage(note_save_flush::NoteSaveFlushState::default())
         .manage(chat_engine::ChatEngineHost::default())
         .manage(agent_recorder::AgentRecorderBroker::default())
-        .manage(Arc::new(browser_broker::BrowserBroker::default()))
-        .manage(computer_use::ComputerUseState::default())
         .manage(shutdown::ShutdownCoordinator::default())
         .manage(connectors::ConnectFlow::default())
         .manage(connectors::NotionConnectFlow::default())
         .setup(|app| {
-            agent_sessions::skills::seed_bundled_skills(app.handle());
             // Before any CLI turn can ask: cancels requests a previous
             // process left pending.
             approval_broker::setup(app);
@@ -464,22 +386,15 @@ pub fn run() {
             coding_agents::setup(app);
             day_intelligence::setup(app);
             setup_interface_locale_listener(app);
-            experimental_settings::setup(app)?;
             app_preferences::setup(app)?;
             providers::setup(app);
             #[cfg(target_os = "macos")]
             transcription_model::setup(app)?;
             providers::local_transcriber::setup(app);
-            setup_computer_use_asset_scope(app);
             updates::setup(app);
             dictation::setup(app);
             notifications::setup(app);
             meeting_detection::setup(app);
-            browser::setup(app.handle()).map_err(|error| std::io::Error::other(error.message))?;
-            routines::start_scheduler(app.handle());
-            // Poll Google for the events routines subscribe to (email arrivals
-            // and upcoming meetings) and wake the matching durable routine.
-            connectors::triggers::start(app.handle());
             // Connect GitHub through a signed-in GitHub CLI when there is no
             // GitHub account yet (ADR-0066); off the startup path.
             connectors::start_github_cli_detection(app.handle());
@@ -504,25 +419,6 @@ pub fn run() {
             }
             _ => {}
         });
-}
-
-fn setup_computer_use_asset_scope(app: &mut tauri::App) {
-    let captures_dir = match crate::app_paths::app_data_dir(app.handle()) {
-        Ok(data_dir) => data_dir
-            .join("agent-workspaces")
-            .join("computer-use")
-            .join("captures"),
-        Err(error) => {
-            tracing::warn!(%error, "computer use asset scope: could not resolve app data dir");
-            return;
-        }
-    };
-    if let Err(error) = app
-        .asset_protocol_scope()
-        .allow_directory(&captures_dir, false)
-    {
-        tracing::warn!(%error, path = %captures_dir.display(), "computer use asset scope: allow_directory failed");
-    }
 }
 
 #[cfg(desktop)]
@@ -829,7 +725,6 @@ extern "C-unwind" fn main_window_send_event(
     use objc2::msg_send;
 
     const NS_EVENT_TYPE_LEFT_MOUSE_DOWN: i64 = 1;
-    const NS_EVENT_TYPE_LEFT_MOUSE_DRAGGED: i64 = 6;
 
     unsafe {
         let is_registered_main_window = MAIN_WINDOW_NS_WINDOW
@@ -846,13 +741,6 @@ extern "C-unwind" fn main_window_send_event(
                 && main_first_mouse_hits_recording_presence(this, event)
             {
                 emit_recording_presence_reopen();
-            }
-            if event_type == NS_EVENT_TYPE_LEFT_MOUSE_DRAGGED
-                && MAIN_WINDOW_APP
-                    .get()
-                    .is_some_and(|app| computer_use::begin_permission_drag(app, this, event))
-            {
-                return;
             }
         }
 

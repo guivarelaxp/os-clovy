@@ -5,7 +5,6 @@ export default defineMessages({
     // Tab titles and breadcrumb roots
     "app.nav.projects": "Projects",
     "app.nav.allNotes": "All notes",
-    "app.nav.routines": "Routines",
     "app.nav.dictation": "Dictation",
     "app.nav.notes": "Notes",
     "app.nav.meetingNotes": "Meeting notes",
@@ -73,12 +72,10 @@ export default defineMessages({
     "app.deleteNote.confirm": "Delete note",
     "app.audio.downloaded": "Audio downloaded",
     "app.audio.showFile": "Show file",
-    "app.projects.added": { one: "{count} project added", other: "{count} projects added" },
   },
   "pt-BR": {
     "app.nav.projects": "Projetos",
     "app.nav.allNotes": "Todas as notas",
-    "app.nav.routines": "Rotinas",
     "app.nav.dictation": "Ditado",
     "app.nav.notes": "Notas",
     "app.nav.meetingNotes": "Notas de reunião",
@@ -143,9 +140,5 @@ export default defineMessages({
     "app.deleteNote.confirm": "Excluir nota",
     "app.audio.downloaded": "Áudio baixado",
     "app.audio.showFile": "Mostrar arquivo",
-    "app.projects.added": {
-      one: "{count} projeto adicionado",
-      other: "{count} projetos adicionados",
-    },
   },
 });

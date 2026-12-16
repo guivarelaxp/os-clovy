@@ -25,11 +25,8 @@ pub mod notion;
 pub mod oauth;
 pub mod policy;
 pub mod store;
-pub mod triggers;
 
 use crate::domain::types::AppError;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -179,15 +176,6 @@ fn env_or_build_trimmed(key: &str, build_value: Option<&'static str>) -> String 
     } else {
         runtime_value
     }
-}
-
-/// Cryptographically-random base64url string of `bytes` entropy. Mirrors
-/// `oauth::random_b64url`; used to mint autonomy grant tokens (never a
-/// time/counter source).
-pub(crate) fn random_b64url(bytes: usize) -> String {
-    let mut buf = vec![0u8; bytes];
-    rand::thread_rng().fill_bytes(&mut buf);
-    URL_SAFE_NO_PAD.encode(&buf)
 }
 
 /// Google Desktop OAuth credential. Google calls the second field a client

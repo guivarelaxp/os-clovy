@@ -10,7 +10,6 @@ import { initTheme } from "./lib/theme";
 import { initBrand } from "./lib/brand";
 import { initFontScale, installFontScaleShortcuts } from "./lib/font-scale";
 import { installExternalLinkOpener } from "./lib/external-links";
-import { initializeExperimentalFlags } from "./lib/experimental-flags";
 import {
   prefetchRemainingWorkspacesAfterPaint,
   preloadInitialWorkspace,
@@ -44,7 +43,6 @@ installNativeContextMenuGuard();
 // The Today route is allowed to depend on the entry chunk. Start loading it
 // early without blocking the entry module on that dependency.
 void preloadInitialWorkspace().catch(() => undefined);
-await initializeExperimentalFlags();
 
 if (import.meta.env.DEV) {
   void import("./lib/spinner-demo").then(({ registerSpinnerDemo }) => registerSpinnerDemo());
@@ -64,16 +62,11 @@ if (import.meta.env.DEV) {
   void import("./lib/recording-hud-demo").then(({ registerRecordingHudDemo }) =>
     registerRecordingHudDemo({ local: false }),
   );
-  // __emptyStates() forces every list view (Routines, Projects,
+  // __emptyStates() forces every list view (Projects,
   // Notes, Dictation, sidebar) into its empty rendering for design work;
   // call again or __emptyStates(false) to reset. Real data is untouched.
   void import("./lib/empty-states-demo").then(({ registerEmptyStatesDemo }) =>
     registerEmptyStatesDemo(),
-  );
-  // __projectMemoryDemo() drops sample memories into an open Project settings
-  // dialog so the populated memory list can be designed; call again to reset.
-  void import("./lib/project-memory-demo").then(({ registerProjectMemoryDemo }) =>
-    registerProjectMemoryDemo(),
   );
 }
 

@@ -4,7 +4,6 @@ import { applyInterfaceLocale } from "../i18n/locale";
 import { formatNumber, intlLocale, t } from "../i18n/translate";
 import { formatCalendarDate, formatListTimestamp } from "../lib/date-format";
 import { messageForErrorCode, messageFromError } from "../lib/errors";
-import { humanizeSchedule } from "../lib/routine-schedule";
 
 // Every date, time, and named number follows the interface language, never
 // the system's (ADR-0061). Each case runs with a system locale that differs
@@ -36,7 +35,6 @@ describe("interface language owns every date and time", () => {
     expect(intlLocale()).toBe("en");
     expect(formatListTimestamp(new Date(2026, 9, 12, 8), NOW)).toBe("Mon");
     expect(plain(formatTime(new Date(2026, 9, 15, 9, 30).toISOString()))).toBe("9:30 AM");
-    expect(humanizeSchedule("0 8 * * 1").replace(/ /g, " ")).toBe("Every Monday at 8:00 AM");
     expect(formatNumber(1234.5)).toBe("1,234.5");
   });
 
@@ -45,7 +43,6 @@ describe("interface language owns every date and time", () => {
     applyInterfaceLocale("pt-BR");
     expect(formatTime(new Date(2026, 9, 15, 9, 30).toISOString())).toBe("09:30");
     expect(formatListTimestamp(new Date(2026, 9, 12, 8), NOW)).toBe("seg.");
-    expect(humanizeSchedule("0 8 * * 1")).toBe("Toda segunda-feira às 08:00");
   });
 
   it("takes month names from the interface language and day/month order from the preference", () => {
@@ -71,27 +68,17 @@ describe("interface language owns every date and time", () => {
     expect(formatCalendarDate(date, "day-first")).toBe("12 out.");
   });
 
-  it("writes one clock shape per language across Routines and the Timeline", () => {
+  it("writes one clock shape per language on the Timeline", () => {
     const at930 = new Date(2026, 9, 15, 9, 30);
     withSystemLocale("en-US");
     applyInterfaceLocale("pt-BR");
     expect(formatTime(at930.toISOString())).toBe("09:30");
     expect(formatListTimestamp(at930, NOW)).toBe("09:30");
-    expect(humanizeSchedule("30 9 * * *")).toBe("Todo dia às 09:30");
 
     withSystemLocale("pt-BR");
     applyInterfaceLocale("en");
     expect(plain(formatTime(at930.toISOString()))).toBe("9:30 AM");
     expect(plain(formatListTimestamp(at930, NOW))).toBe("9:30 AM");
-    expect(plain(humanizeSchedule("30 9 * * *"))).toBe("Every day at 9:30 AM");
-  });
-
-  it("phrases stored intervals in the interface language", () => {
-    withSystemLocale("en-US");
-    applyInterfaceLocale("pt-BR");
-    expect(humanizeSchedule("every 30m")).toBe("A cada 30 minutos");
-    applyInterfaceLocale("en");
-    expect(humanizeSchedule("every 30m")).toBe("Every 30 minutes");
   });
 });
 

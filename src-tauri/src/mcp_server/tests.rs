@@ -166,7 +166,6 @@ pub(crate) fn data(notes: SqlitePool, activity: ActivityAccess) -> McpData {
     McpData {
         notes,
         profile: "default".into(),
-        memory_enabled: true,
         activity,
         now: at(9, 8),
     }
@@ -214,13 +213,15 @@ fn tool_names(response: &Value) -> Vec<String> {
         .collect()
 }
 
-const RETIRED_MEDIA_TOOLS: [&str; 3] = ["generate_image", "edit_image", "generate_video"];
+#[path = "../../tests/support/retired_mcp.rs"]
+mod retired_mcp;
+use retired_mcp::RETIRED_TOOLS;
 
 fn rpc_request(method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
 }
 
-fn assert_retired_media_unavailable(response: Value, name: &str) {
+fn assert_retired_tool_unavailable(response: Value, name: &str) {
     assert_eq!(response["id"], 7);
     assert_eq!(response["error"]["code"], protocol::INVALID_PARAMS);
     assert_eq!(
@@ -231,7 +232,7 @@ fn assert_retired_media_unavailable(response: Value, name: &str) {
 }
 
 #[tokio::test]
-async fn bound_mcp_catalog_and_dispatch_exclude_retired_media() {
+async fn bound_mcp_catalog_and_dispatch_exclude_retired_tools() {
     let broker = crate::approval_broker::testing::TestBroker::new([]).await;
     let binding = broker.turn(crate::llm::cli::CliKind::Codex, true).await;
     let fixture = tempfile::tempdir().unwrap();
@@ -260,7 +261,7 @@ async fn bound_mcp_catalog_and_dispatch_exclude_retired_media() {
     assert!(listed
         .iter()
         .any(|name| name == "list_conversation_artifacts"));
-    for name in RETIRED_MEDIA_TOOLS {
+    for &name in RETIRED_TOOLS {
         assert!(
             !listed.iter().any(|listed_name| listed_name == name),
             "{name}"
@@ -272,7 +273,7 @@ async fn bound_mcp_catalog_and_dispatch_exclude_retired_media() {
             json!({"name": name, "arguments": {"prompt": false, "instruction": false}}),
         );
         let answer = protocol::handle_in(&ctx, &request).await.unwrap();
-        assert_retired_media_unavailable(answer, name);
+        assert_retired_tool_unavailable(answer, name);
     }
     let history = protocol::handle_in(
         &ctx,
@@ -296,7 +297,7 @@ async fn bound_mcp_catalog_and_dispatch_exclude_retired_media() {
 }
 
 #[tokio::test]
-async fn external_mcp_catalog_and_dispatch_exclude_retired_media() {
+async fn external_mcp_catalog_and_dispatch_exclude_retired_tools() {
     use crate::approval_broker::external::ExternalApprovalBroker;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -317,7 +318,6 @@ async fn external_mcp_catalog_and_dispatch_exclude_retired_media() {
         &ctx,
         &peer,
         &broker,
-        None,
         Some(root.path()),
         &rpc_request("tools/list", json!({})),
     )
@@ -327,7 +327,15 @@ async fn external_mcp_catalog_and_dispatch_exclude_retired_media() {
     // This is the external catalog, which includes protected note writes
     // even without an app handle, rather than the public read-only fallback.
     assert!(listed.iter().any(|name| name == "create_note"));
-    assert!(listed.iter().any(|name| name == "list_routines"));
+    assert!(listed.iter().any(|name| name == "get_obsidian_vault"));
+    for &name in RETIRED_TOOLS {
+        assert!(!listed.iter().any(|item| item == name), "{name}");
+        let request = rpc_request("tools/call", json!({"name":name,"arguments":{}}));
+        let answer = protocol::handle_external(&ctx, &peer, &broker, Some(root.path()), &request)
+            .await
+            .unwrap();
+        assert_retired_tool_unavailable(answer, name);
+    }
     for (name, arguments) in [
         ("generate_image", json!({"prompt": "Synthetic image"})),
         (
@@ -341,11 +349,10 @@ async fn external_mcp_catalog_and_dispatch_exclude_retired_media() {
             "{name}"
         );
         let request = rpc_request("tools/call", json!({"name": name, "arguments": arguments}));
-        let answer =
-            protocol::handle_external(&ctx, &peer, &broker, None, Some(root.path()), &request)
-                .await
-                .unwrap();
-        assert_retired_media_unavailable(answer, name);
+        let answer = protocol::handle_external(&ctx, &peer, &broker, Some(root.path()), &request)
+            .await
+            .unwrap();
+        assert_retired_tool_unavailable(answer, name);
     }
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     assert_eq!(notifications.load(Ordering::Relaxed), 0);
@@ -370,7 +377,6 @@ async fn activity_tools_are_listed_only_while_capture_is_on() {
             "get_note",
             "list_note_transcripts",
             "list_dictations",
-            "list_memories"
         ]
     );
     let on = tool_names(&request(&data(pool, ActivityAccess::On), "tools/list", json!({})).await);
@@ -381,7 +387,6 @@ async fn activity_tools_are_listed_only_while_capture_is_on() {
             "get_note",
             "list_note_transcripts",
             "list_dictations",
-            "list_memories",
             "get_activity_timeline",
             "search_activity",
             "get_activity_stats",
@@ -454,7 +459,7 @@ async fn get_note_reads_the_note_and_transcript_but_not_another_profile() {
 }
 
 #[tokio::test]
-async fn dictations_and_memories_stay_in_the_active_profile() {
+async fn dictations_stay_in_the_active_profile() {
     let pool = notes_pool().await;
     let data_on = data(pool.clone(), ActivityAccess::Off);
     let dictations = call(&data_on, "list_dictations", json!({})).await.unwrap();
@@ -470,20 +475,6 @@ async fn dictations_and_memories_stay_in_the_active_profile() {
         .await
         .unwrap();
     assert_eq!(filtered["count"], json!(1));
-
-    let memories = call(&data_on, "list_memories", json!({})).await.unwrap();
-    assert_eq!(memories["count"], json!(1));
-    assert_eq!(
-        memories["items"][0]["content"],
-        json!("Prefers short summaries.")
-    );
-
-    let mut memory_off = data(pool, ActivityAccess::Off);
-    memory_off.memory_enabled = false;
-    let error = call(&memory_off, "list_memories", json!({}))
-        .await
-        .unwrap_err();
-    assert!(error.contains("memory_disabled"), "{error}");
 }
 
 #[tokio::test]
@@ -1430,7 +1421,6 @@ async fn day_summary_returns_stored_summary_workstreams_and_reports_or_empty_sta
     let open_data = McpData {
         notes: pool.clone(),
         profile: "default".into(),
-        memory_enabled: true,
         activity: ActivityAccess::Open {
             store: store.clone(),
             settings: ActivitySettings {
@@ -1518,7 +1508,6 @@ async fn day_summary_returns_stored_summary_workstreams_and_reports_or_empty_sta
     let off_data = McpData {
         notes: pool.clone(),
         profile: "default".into(),
-        memory_enabled: true,
         activity: ActivityAccess::Off,
         now: at(19, 0),
     };

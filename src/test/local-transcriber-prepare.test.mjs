@@ -68,7 +68,7 @@ function sandbox({ release = false } = {}) {
         DEV_SIGNING_IDENTITY_ENV: "CLOVY_DEV_SIGNING_IDENTITY",
         resolveDevSigningIdentity: () => ({ identity: "fixture-certificate" }),
         console: { error() {} },
-        computerUseBundleIdentifier: () => "test.local.helper",
+        devHelperBundleIdentifier: () => "test.local.helper",
         signatureSatisfies: () => true,
         spawnSync(command, args, options) {
           if (command === "swift") {

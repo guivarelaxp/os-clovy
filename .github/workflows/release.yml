@@ -73,14 +73,6 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
-      # Pinned agent-desktop (9eb9b296) selects Rust 1.89.0 in its source.
-      # Stable's targets do not supply std for that separate toolchain.
-      - name: Setup pinned computer-use Rust targets
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: 1.89.0
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -89,7 +81,6 @@ jobs:
       - name: Setup pnpm
         uses: ./.github/actions/setup-pnpm
 
-      # The agent runtime is a Node SEA: it needs the official Node 24 binary.
       - name: Setup Node
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:

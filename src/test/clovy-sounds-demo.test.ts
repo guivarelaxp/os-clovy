@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const soundMocks = vi.hoisted(() => ({
-  playAgentSound: vi.fn(),
   playRecordingSound: vi.fn(),
 }));
 
-vi.mock("../lib/agent-sounds", () => ({ playAgentSound: soundMocks.playAgentSound }));
 vi.mock("../lib/recording-sounds", () => ({
   playRecordingSound: soundMocks.playRecordingSound,
 }));
@@ -32,31 +30,25 @@ describe("Clovy sound console demo", () => {
     expect((window as SoundWindow).__clovySounds).toBeUndefined();
   });
 
-  it("plays each family on demand", async () => {
+  it("plays recording cues on demand", async () => {
     vi.useFakeTimers();
     registerClovySoundsDemo();
 
     expect((window as SoundWindow).__clovySounds?.("recording")).toContain("recording");
     await vi.runAllTimersAsync();
     expect(soundMocks.playRecordingSound.mock.calls).toEqual([["start"], ["pause"], ["stop"]]);
-
-    vi.clearAllMocks();
-    expect((window as SoundWindow).__clovySounds?.("agent")).toContain("agent");
-    await vi.runAllTimersAsync();
-    expect(soundMocks.playAgentSound.mock.calls).toEqual([["ready"], ["needsInput"]]);
   });
 
-  it("plays the complete family in recording-then-agent order", async () => {
+  it("plays the complete family in order", async () => {
     vi.useFakeTimers();
     const order: string[] = [];
     soundMocks.playRecordingSound.mockImplementation((sound) => order.push(sound));
-    soundMocks.playAgentSound.mockImplementation((sound) => order.push(sound));
     registerClovySoundsDemo();
 
     (window as SoundWindow).__clovySounds?.("all");
     await vi.runAllTimersAsync();
 
-    expect(order).toEqual(["start", "pause", "stop", "ready", "needsInput"]);
+    expect(order).toEqual(["start", "pause", "stop"]);
   });
 
   it("cancels a running sequence when a single cue is requested", async () => {
@@ -64,10 +56,9 @@ describe("Clovy sound console demo", () => {
     registerClovySoundsDemo();
 
     (window as SoundWindow).__clovySounds?.("all");
-    (window as SoundWindow).__clovySounds?.("ready");
+    (window as SoundWindow).__clovySounds?.("pause");
     await vi.runAllTimersAsync();
 
-    expect(soundMocks.playRecordingSound.mock.calls).toEqual([["start"]]);
-    expect(soundMocks.playAgentSound.mock.calls).toEqual([["ready"]]);
+    expect(soundMocks.playRecordingSound.mock.calls).toEqual([["start"], ["pause"]]);
   });
 });

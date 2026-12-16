@@ -31,26 +31,6 @@ impl ToolGroup for NoteTools {
             json!({"name":"delete_note","description":"Delete a note and its recording files.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":true}}),
         ]
     }
-    fn catalog<'a>(&'a self, ctx: &'a ToolCtx<'a>) -> BoxFuture<'a, Vec<Value>> {
-        Box::pin(async move {
-            let Some(binding) = ctx.binding else {
-                return Vec::new();
-            };
-            let mut visible = Vec::new();
-            for descriptor in self.descriptors(ctx) {
-                let Some(name) = descriptor["name"].as_str() else {
-                    continue;
-                };
-                if super::routine_tool_allowed(&ctx.data.notes, binding, name)
-                    .await
-                    .unwrap_or(false)
-                {
-                    visible.push(descriptor);
-                }
-            }
-            visible
-        })
-    }
     fn call<'a>(
         &'a self,
         ctx: &'a ToolCtx<'a>,
@@ -68,7 +48,6 @@ pub(super) async fn call_note_tool(
     arguments: &Value,
 ) -> Result<Value, AppError> {
     ctx.revalidate_local(external).await?;
-    ensure_routine_allowed(ctx, name).await?;
     if name != GET_DICTATION {
         return note_operation(ctx, external, name, arguments).await;
     }
@@ -85,18 +64,6 @@ pub(super) async fn call_note_tool(
     Ok(
         json!({"retentionDays":window.retention_days,"availableFrom":window.available_from,"id":row.get::<String,_>("id"),"language":row.get::<Option<String>,_>("language"),"createdAt":row.get::<String,_>("created_at"),"text":page,"textOffset":offset,"textTotalChars":total,"nextTextOffset":next}),
     )
-}
-
-async fn ensure_routine_allowed(ctx: &ToolCtx<'_>, name: &str) -> Result<(), AppError> {
-    if let Some(binding) = ctx.binding {
-        if !super::routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-            return Err(AppError::new(
-                "routine_tool_not_enabled",
-                "This tool is not enabled for the routine.",
-            ));
-        }
-    }
-    Ok(())
 }
 
 async fn note_operation(
@@ -266,7 +233,6 @@ async fn note_operation(
         )
         .await?;
     ctx.revalidate_local(external).await?;
-    ensure_routine_allowed(ctx, name).await?;
     let profile = &ctx.data.profile;
     if let Some(project) = project {
         let exists: i64 = sqlx::query_scalar::query_scalar(

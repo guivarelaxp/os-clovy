@@ -1,5 +1,5 @@
 //! The read group: read-only views of the current data partition's notes,
-//! dictations, and memories, and (only while capture is on) of the
+//! dictations, and (only while capture is on) of the
 //! installation's activity timeline and coding-agent blocks (activity has no
 //! partition, ADR-0059). Offered to every connection, bound to a turn or
 //! not. Names are fixed in the `clovy-mcp-server` spec of the OpenSpec change
@@ -26,7 +26,7 @@ use crate::day_intelligence::schedule::{LocalZone, SystemZone};
 use crate::day_intelligence::sources::{
     coding_blocks_between, meetings_between, CodingBlock, DaySources, MeetingNote,
 };
-use crate::db::repositories::{dictation_window, Repositories};
+use crate::db::repositories::dictation_window;
 use crate::domain::types::AppError;
 use futures_util::future::BoxFuture;
 
@@ -36,7 +36,6 @@ pub const SEARCH_NOTES: &str = "search_notes";
 pub const GET_NOTE: &str = "get_note";
 pub const LIST_NOTE_TRANSCRIPTS: &str = "list_note_transcripts";
 pub const LIST_DICTATIONS: &str = "list_dictations";
-pub const LIST_MEMORIES: &str = "list_memories";
 pub const GET_ACTIVITY_STATS: &str = "get_activity_stats";
 pub const GET_ACTIVE_SESSION: &str = "get_active_session";
 pub const LIST_APP_USAGE: &str = "list_app_usage";
@@ -77,19 +76,17 @@ pub const ACTIVITY_TOOLS: [&str; 19] = [
     GET_REWORK_ANALYSIS,
     GET_BEHAVIOR_TRENDS,
 ];
-const DATA_TOOLS: [&str; 5] = [
+const DATA_TOOLS: [&str; 4] = [
     SEARCH_NOTES,
     GET_NOTE,
     LIST_NOTE_TRANSCRIPTS,
     LIST_DICTATIONS,
-    LIST_MEMORIES,
 ];
 
 const SNIPPET_RADIUS_CHARS: usize = 160;
 const NOTE_CONTENT_MAX_CHARS: usize = 20_000;
 const TRANSCRIPT_PAGE_CHARS: usize = 40_000;
 const DICTATION_MAX_CHARS: usize = 4_000;
-const MEMORY_MAX_CHARS: usize = 4_000;
 const DEFAULT_APP_USAGE: u64 = 20;
 const MAX_APP_USAGE: u64 = 100;
 const DEFAULT_CODING_AGENT_BLOCKS: u64 = 20;
@@ -123,25 +120,6 @@ impl ToolGroup for ReadTools {
         descriptors(&ctx.data.activity)
     }
 
-    fn catalog<'a>(&'a self, ctx: &'a ToolCtx<'a>) -> BoxFuture<'a, Vec<Value>> {
-        Box::pin(async move {
-            let mut catalog = Vec::new();
-            for descriptor in self.descriptors(ctx) {
-                let Some(name) = descriptor["name"].as_str() else {
-                    continue;
-                };
-                match routine_read_allowed(ctx, name).await {
-                    Ok(true) => catalog.push(descriptor),
-                    Ok(false) => {}
-                    Err(error) => {
-                        tracing::warn!(code = %error.code, "Read tool permissions unavailable");
-                    }
-                }
-            }
-            catalog
-        })
-    }
-
     fn call<'a>(
         &'a self,
         ctx: &'a ToolCtx<'a>,
@@ -149,14 +127,6 @@ impl ToolGroup for ReadTools {
         arguments: &'a Value,
     ) -> BoxFuture<'a, Result<Value, AppError>> {
         Box::pin(async move {
-            // Catalogs are hints, not grants: recheck before arguments or
-            // data access in case the owner revoked the routine's toolset.
-            if !routine_read_allowed(ctx, name).await? {
-                return Err(AppError::new(
-                    "routine_tool_not_enabled",
-                    "This tool is not enabled for the routine.",
-                ));
-            }
             let current = || {
                 use tauri::Manager;
                 match (ctx.app, &ctx.data.activity) {
@@ -182,13 +152,6 @@ impl ToolGroup for ReadTools {
             Ok(result)
         })
     }
-}
-
-async fn routine_read_allowed(ctx: &ToolCtx<'_>, name: &str) -> Result<bool, AppError> {
-    let Some(binding) = ctx.binding else {
-        return Ok(true);
-    };
-    super::routine_tool_allowed(&ctx.data.notes, binding, name).await
 }
 
 fn read_only(name: &str, description: &str, input_schema: Value) -> Value {
@@ -251,20 +214,6 @@ fn descriptors(activity: &ActivityAccess) -> Vec<Value> {
                 "properties": {
                     "query": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
-                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
-                },
-                "additionalProperties": false
-            }),
-        ),
-        read_only(
-            LIST_MEMORIES,
-            "List what Clovy remembers about the user (global memories and, with `projectId`, that project's), newest first.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "includeGlobal": { "type": "boolean", "default": true },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 8 },
                     "offset": { "type": "integer", "minimum": 0, "default": 0 }
                 },
                 "additionalProperties": false
@@ -388,7 +337,6 @@ async fn call(ctx: &ToolCtx<'_>, name: &str, arguments: &Value) -> Result<Value,
         GET_NOTE => get_note(data, arguments).await,
         LIST_NOTE_TRANSCRIPTS => list_note_transcripts(data, arguments).await,
         LIST_DICTATIONS => list_dictations(data, arguments).await,
-        LIST_MEMORIES => list_memories(data, arguments).await,
         name if is_activity_tool(name) => {
             let (store, settings) = match &data.activity {
                 ActivityAccess::Off => return Err(AppError::new(
@@ -687,79 +635,6 @@ async fn list_dictations(data: &McpData, arguments: &Value) -> Result<Value, App
         "hasMore": has_more,
         "nextOffset": has_more.then_some(offset + limit),
         "retentionDays": window.retention_days,"availableFrom":window.available_from,
-    }))
-}
-
-async fn list_memories(data: &McpData, arguments: &Value) -> Result<Value, AppError> {
-    if !data.memory_enabled {
-        return Err(AppError::new(
-            "memory_disabled",
-            "Memory is turned off in Clovy Settings.",
-        ));
-    }
-    let project_id = optional_text(arguments, "projectId");
-    if let Some(project_id) = project_id {
-        let row = query(
-            "SELECT memory_disabled FROM folders WHERE id = ? AND profile = ? AND deleted_at IS NULL",
-        )
-        .bind(project_id)
-        .bind(&data.profile)
-        .fetch_optional(&data.notes)
-        .await?
-        .ok_or_else(|| AppError::new("folder_not_found", "Project was not found."))?;
-        if row.get::<i64, _>("memory_disabled") != 0 {
-            return Err(AppError::new(
-                "memory_disabled",
-                "Memory is turned off for this project.",
-            ));
-        }
-    }
-    let include_global = arguments
-        .get("includeGlobal")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let limit = bounded(arguments, "limit", 8, 1, 20) as usize;
-    let offset = arguments.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let mut memories = Repositories::new(data.notes.clone())
-        .list_memories(&data.profile, project_id, include_global)
-        .await?;
-    let enabled_projects: Vec<String> = sqlx::query_scalar::query_scalar(
-        "SELECT id FROM folders WHERE profile = ? AND deleted_at IS NULL AND memory_disabled = 0",
-    )
-    .bind(&data.profile)
-    .fetch_all(&data.notes)
-    .await?;
-    // Filter before counting or paging; a disabled project's memory is not
-    // disclosed by a global search and must not consume a page slot.
-    memories.retain(|memory| {
-        memory
-            .folder_id
-            .as_ref()
-            .map_or(true, |id| enabled_projects.contains(id))
-    });
-    let has_more = memories.len() > offset.saturating_add(limit);
-    let items: Vec<Value> = memories
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|memory| {
-            json!({
-                "id": memory.id,
-                "content": clip(&memory.content, MEMORY_MAX_CHARS).0,
-                "createdAt": memory.created_at,
-                "updatedAt": memory.updated_at,
-                "source": memory.source,
-                "projectId": memory.folder_id,
-                "scope": if memory.folder_id.is_some() { "project" } else { "global" },
-            })
-        })
-        .collect();
-    Ok(json!({
-        "count": items.len(),
-        "items": items,
-        "offset": offset,
-        "hasMore": has_more,
-        "nextOffset": has_more.then_some(offset + items.len()),
     }))
 }
 

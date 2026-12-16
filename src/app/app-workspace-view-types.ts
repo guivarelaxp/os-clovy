@@ -39,7 +39,6 @@ export type RenderAppWorkspaceDependencies = {
   ) => Promise<FinishRecordingResponse | undefined>;
   handleKeepRecordingAfterMeetingEnd: (sessionId: string) => void;
   handleFlushNote: (noteId: string) => Promise<void>;
-  handleFoldersImported: (folders: FolderDto[]) => void;
   handlePauseRecording: (sessionId: string) => Promise<boolean>;
   handleRecovery: (sessionId: string, action: "validate" | "discard") => void;
   handleRemoveNoteFromFolder: (
@@ -64,14 +63,12 @@ export type RenderAppWorkspaceDependencies = {
   handleStartRecording: (video?: MeetingVideoRequest) => Promise<void>;
   handleStopNowAfterMeetingEnd: (sessionId: string) => void;
   handleUpdateNote: (noteId: string, patch: NoteEditablePatch) => void;
-  memoryFolderFilter: string | undefined;
   meetingEndCountdown: { sessionId: string; secondsRemaining: number } | null;
   microphoneBlocked: boolean;
   microphoneStatus: string | undefined;
   noteDetailScrollRef: React.MutableRefObject<HTMLDivElement | null>;
   noteToolbarActions: JSX.Element | null;
   notesListRef: React.MutableRefObject<NotesListHandle | null>;
-  openMemorySettings: (folderId?: string) => void;
   openTab: (nav: TabNav) => void;
   originAllNotes: boolean;
   originFolder: FolderDto | undefined;
@@ -89,7 +86,6 @@ export type RenderAppWorkspaceDependencies = {
   setMoveDialogNoteIds: React.Dispatch<React.SetStateAction<string[] | null>>;
   setOriginAllNotes: React.Dispatch<React.SetStateAction<boolean>>;
   setOriginFolderId: React.Dispatch<React.SetStateAction<string | undefined>>;
-  setSettingsDetailPinned: React.Dispatch<React.SetStateAction<boolean>>;
   setSettingsReturnView: React.Dispatch<React.SetStateAction<SidebarView>>;
   setSettingsTab: React.Dispatch<React.SetStateAction<SettingsTab>>;
   settingsTab: SettingsTab;

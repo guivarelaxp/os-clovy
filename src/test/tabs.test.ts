@@ -15,14 +15,14 @@ describe("tab navigation snapshots", () => {
   });
 
   it("treats different views as different", () => {
-    expect(navEquals({ view: "notes" }, { view: "routines" })).toBe(false);
+    expect(navEquals({ view: "notes" }, { view: "today" })).toBe(false);
   });
 
   it("compares only the fields a view actually shows", () => {
     // Section views carry no selection, so unrelated leftover fields are
     // ignored — this is what keeps the capture effect from churning the tab.
-    const a: TabNav = { view: "routines", noteId: "n1" };
-    const b: TabNav = { view: "routines", folderId: "f9" };
+    const a: TabNav = { view: "today", noteId: "n1" };
+    const b: TabNav = { view: "today", folderId: "f9" };
     expect(navEquals(a, b)).toBe(true);
   });
 
@@ -53,7 +53,12 @@ describe("tab navigation snapshots", () => {
     ).toBe(true);
   });
 
-  it.each(["home", "agent", "agent-sessions"] as const)("normalizes legacy %s tabs", (view) => {
+  it.each([
+    "home",
+    "agent",
+    "agent-sessions",
+    "routines",
+  ] as const)("normalizes legacy %s tabs", (view) => {
     expect(normalizeTabNav({ view, agentSessionId: "saved-session" })).toEqual({ view: "today" });
   });
 
@@ -70,7 +75,7 @@ describe("invalidateNoteTabs", () => {
     const tabs: Tab[] = [
       { id: "old", nav: { view: "meetings", noteId: "note-a", originFolderId: "folder-a" } },
       { id: "current", nav: { view: "meetings", noteId: "note-b" } },
-      { id: "routines", nav: { view: "routines" } },
+      { id: "today", nav: { view: "today" } },
     ];
 
     expect(invalidateNoteTabs(tabs, new Set(["note-a"]))).toEqual([

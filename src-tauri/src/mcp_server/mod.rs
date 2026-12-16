@@ -392,9 +392,8 @@ fn app_handler(app: AppHandle) -> channel::AuthenticatedHandler {
                     };
                     if let Connection::External(connection) = &connection {
                         if let Some(external) = app.try_state::<crate::approval_broker::external::ExternalApprovalBroker>() {
-                            let settings = crate::commands::memory_settings_path(&app).ok();
                             let recordings = crate::app_paths::app_data_dir(&app).ok();
-                            return protocol::handle_external(&ctx, connection, &external, settings.as_deref(), recordings.as_deref(), &message).await;
+                            return protocol::handle_external(&ctx, connection, &external, recordings.as_deref(), &message).await;
                         }
                     }
                     protocol::handle_in(&ctx, &message).await
@@ -419,9 +418,6 @@ async fn app_data(
     } else {
         crate::commands::active_profile(app)
     };
-    let memory_enabled = crate::commands::memory_settings_path(app)
-        .map(|path| crate::commands::load_memory_settings(&path).enabled)
-        .unwrap_or(false);
     let activity = if !crate::activity::timeline::capture_enabled(app) {
         ActivityAccess::Off
     } else if protocol::calls_activity_tool(message) {
@@ -435,7 +431,6 @@ async fn app_data(
     Ok(McpData {
         notes,
         profile,
-        memory_enabled,
         activity,
         now: Utc::now(),
     })

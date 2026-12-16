@@ -3,9 +3,6 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Fragment } from "react";
 import { ConnectorProviderIcon } from "../connectors/ConnectorProviderIcon";
-import { BrowserUseControl } from "../plugins/BrowserUseControl";
-import { useExperimentalFlags } from "../../lib/experimental-flags";
-import { ComputerUseControl } from "../plugins/ComputerUseControl";
 import {
   accountStatusMeta,
   bundleMeta,
@@ -47,7 +44,6 @@ import { HoverTip } from "../ui/HoverTip";
 import { toast } from "../ui/Toaster";
 import { SettingsPageHeader } from "./AppSettings";
 import { IconCircleInfo } from "central-icons/IconCircleInfo";
-import { IconChevronDownSmall } from "central-icons/IconChevronDownSmall";
 
 type OAuthConnectorProvider = Extract<ConnectorProvider, "google" | "linear" | "github">;
 
@@ -414,14 +410,11 @@ function connectDescription(
 /**
  * The Connectors settings page: a provider directory (one row per provider,
  * always listed) with a feature-bundle picker per provider, reconnect for
- * lapsed grants, and disconnect with optional provider-side revoke. A
+ * lapsed grants, and disconnect with optional provider-side revoke.
  * Linear connects workspace-wide through the provider's official hosted MCP.
- * Browser use owns a separate browser profile with its own stored grant. Local mode only: tokens live in
- * the Mac's Keychain and provider calls originate on this device.
  */
 export function ConnectorsSection() {
   const t = useT();
-  const { browserUseEnabled } = useExperimentalFlags();
   const { policy, error: policyError } = useConnectorPolicy();
   const oauthProviders =
     policy?.providers.flatMap((definition) =>
@@ -477,7 +470,6 @@ export function ConnectorsSection() {
   const [notionDisconnecting, setNotionDisconnecting] = useState(false);
   const [notionConnectOpen, setNotionConnectOpen] = useState(false);
   const [notionDialogMode, setNotionDialogMode] = useState<"connect" | "reconnect">("connect");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const notionOperationIdRef = useRef(0);
   const obsidianMeta = obsidianStatusMeta(obsidian);
 
@@ -1130,24 +1122,6 @@ export function ConnectorsSection() {
               }}
             />
           ) : null}
-          <li className="connectors-advanced-row">
-            <button
-              type="button"
-              className="connectors-advanced-toggle"
-              aria-expanded={advancedOpen}
-              onClick={() => setAdvancedOpen((open) => !open)}
-            >
-              <span>{t("settingsPanels.connectors.advanced")}</span>
-              <IconChevronDownSmall
-                size={14}
-                aria-hidden
-                className="connectors-advanced-chevron"
-                data-open={advancedOpen || undefined}
-              />
-            </button>
-          </li>
-          {advancedOpen && browserUseEnabled ? <BrowserUseControl /> : null}
-          {advancedOpen ? <ComputerUseControl /> : null}
         </ul>
       </div>
 

@@ -355,8 +355,6 @@ jobs:
           print("Validated four Local transcription helper JSON error responses.")
           PY
 
-      - name: Prepare the real pinned Computer use engine and helper
-        run: node scripts/prepare-computer-use.mjs
 
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
@@ -477,9 +475,6 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: ./scripts/prepare-windows-release-certificate.ps1
 
-      - name: Prepare the real pinned Computer use engine and helper
-        shell: pwsh
-        run: node scripts/prepare-computer-use.mjs
 
       # CLI resolution, process trees, and the chat engine run before the
       # activity suite, whose known clipboard/OCR failures would skip them.

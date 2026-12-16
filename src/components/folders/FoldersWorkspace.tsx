@@ -1,5 +1,4 @@
 import { IconCheckmark2 } from "central-icons-filled/IconCheckmark2";
-import { IconCodeAssistant } from "central-icons/IconCodeAssistant";
 import { IconProjects } from "central-icons/IconProjects";
 import { IconChevronDownSmall } from "central-icons/IconChevronDownSmall";
 import { IconDotGrid1x3Horizontal } from "central-icons/IconDotGrid1x3Horizontal";
@@ -17,7 +16,6 @@ import { IconSettingsGear4 } from "central-icons/IconSettingsGear4";
 import { IconSortArrowUpDown } from "central-icons/IconSortArrowUpDown";
 import { IconTrashCan } from "central-icons/IconTrashCan";
 import type { FolderDto, NoteListItemDto } from "../../lib/tauri";
-import type { AgentSessionDto } from "../../lib/agent-runtime-contract";
 import {
   type DragEvent,
   type ReactNode,
@@ -39,18 +37,14 @@ import { AddNotesToFolderDialog } from "./AddNotesToFolderDialog";
 import { CreateFolderDialog } from "./CreateFolderDialog";
 import { EditFolderDialog } from "./EditFolderDialog";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
-import { ImportClaudeProjectsDialog } from "./ImportClaudeProjectsDialog";
 import { indexNotesByFolder } from "./folder-item-index";
 
 const NO_FOLDERS: FolderDto[] = [];
 const NO_FOLDER_NOTES: readonly NoteListItemDto[] = [];
-const NO_FOLDER_SESSIONS: readonly AgentSessionDto[] = [];
 
 type FoldersWorkspaceProps = {
   folders: FolderDto[];
   notes: NoteListItemDto[];
-  /** Agent sessions that can be filed into projects alongside notes. */
-  /** sessionId -> project (folder) ids the session is filed under. */
   selectedFolderId?: string;
   folderBackTarget?: {
     label: string;
@@ -58,9 +52,7 @@ type FoldersWorkspaceProps = {
   };
   onSelectFolder: (folderId?: string) => void;
   onCreateFolder: (name: string, description?: string) => Promise<FolderDto | undefined> | void;
-  onFoldersImported?: (folders: FolderDto[]) => void;
   onRenameFolder: (folderId: string, name: string, description?: string) => Promise<unknown> | void;
-  onFolderUpdated: (folder: FolderDto) => void;
   onDeleteFolder: (folderId: string, deleteNotes: boolean) => Promise<unknown> | void;
   onCreateNote: (folderId?: string) => void;
   onSelectNote: (noteId: string) => void;
@@ -68,8 +60,6 @@ type FoldersWorkspaceProps = {
   onRemoveNoteFromFolder: (noteId: string, folderId: string) => void;
   onOpenMoveDialog: (noteId: string) => void;
   onDeleteNote: (noteId: string) => void;
-  /** Open the full Memory manager (Settings > Memory) filtered to a project. */
-  onManageProjectMemory: (folderId: string) => void;
 };
 
 export function FoldersWorkspace(props: FoldersWorkspaceProps) {
@@ -121,7 +111,6 @@ function FolderList({
   notes,
   onSelectFolder,
   onCreateFolder,
-  onFoldersImported,
   onRenameFolder,
   onDeleteFolder,
   onAssignNoteToFolder,
@@ -131,7 +120,6 @@ function FolderList({
   // install would see it, real data untouched underneath.
   const folders = useForcedEmptyStates() ? NO_FOLDERS : allFolders;
   const [createOpen, setCreateOpen] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("updated");
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -227,12 +215,8 @@ function FolderList({
             <button
               type="button"
               className="primary-action primary-solid"
-              onClick={() => setImportOpen(true)}
+              onClick={() => setCreateOpen(true)}
             >
-              <IconCodeAssistant size={14} />
-              {t("notes.projects.empty.addClaude")}
-            </button>
-            <button type="button" className="primary-action" onClick={() => setCreateOpen(true)}>
               <IconFolderAddRight size={14} />
               {t("notes.projects.empty.create")}
             </button>
@@ -253,10 +237,6 @@ function FolderList({
           <p className="folders-subtitle">{t("notes.projects.subtitle")}</p>
         </div>
         <div className="folders-header-actions">
-          <button type="button" className="primary-action" onClick={() => setImportOpen(true)}>
-            <IconCodeAssistant size={14} />
-            {t("notes.projects.addExisting")}
-          </button>
           <button
             type="button"
             className="primary-action primary-solid folders-create"
@@ -323,11 +303,6 @@ function FolderList({
         onCreate={async (name, description) => {
           await onCreateFolder(name, description);
         }}
-      />
-      <ImportClaudeProjectsDialog
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onImported={onFoldersImported ?? (() => {})}
       />
       {editFolderTarget ? (
         <EditFolderDialog
@@ -487,11 +462,6 @@ function FolderCard({
         <div className="folder-card-text">
           <h3 className="folder-card-title">{folder.name}</h3>
           {folder.description ? <p className="folder-card-meta">{folder.description}</p> : null}
-          {folder.localPath ? (
-            <p className="folder-card-path" title={folder.localPath}>
-              {folder.localPath}
-            </p>
-          ) : null}
         </div>
         <p className="folder-card-footer">
           <span className="folder-card-footer-item">
@@ -585,7 +555,6 @@ function FolderDetail({
   notes,
   onSelectFolder,
   onRenameFolder,
-  onFolderUpdated,
   onDeleteFolder,
   onCreateNote,
   onSelectNote,
@@ -593,7 +562,6 @@ function FolderDetail({
   onRemoveNoteFromFolder,
   onOpenMoveDialog,
   onDeleteNote,
-  onManageProjectMemory,
 }: FoldersWorkspaceProps & { folder: FolderDto }) {
   const t = useT();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -744,12 +712,6 @@ function FolderDetail({
           {folder.description ? (
             <p className="folder-detail-description">{folder.description}</p>
           ) : null}
-          {folder.localPath ? (
-            <p className="folder-detail-path" title={folder.localPath}>
-              <IconFolder1 size={12} aria-hidden />
-              <span>{folder.localPath}</span>
-            </p>
-          ) : null}
           <p className="folder-detail-meta">
             <span className="folder-detail-meta-pill" aria-hidden>
               <IconNoteText size={12} />
@@ -838,8 +800,6 @@ function FolderDetail({
         folder={folder}
         onClose={() => setSettingsOpen(false)}
         onSaveDetails={(name, description) => onRenameFolder(folder.id, name, description)}
-        onFolderUpdated={onFolderUpdated}
-        onManageMemory={onManageProjectMemory}
         onRequestDelete={() => setDeleteOpen(true)}
       />
     </section>

@@ -56,20 +56,6 @@ fn video_recovery_lock(session_id: &str) -> VideoRecoveryLock {
 #[derive(Clone)]
 pub struct Repositories {
     pub pool: SqlitePool,
-    #[cfg(test)]
-    memory_write_observer: Option<MemoryWriteObserver>,
-}
-
-#[cfg(test)]
-type MemoryWriteObserver = std::sync::Arc<
-    dyn Fn(MemoryWriteBoundary) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync,
->;
-
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MemoryWriteBoundary {
-    BeforeDeleteTransaction,
-    BeforeDeleteCommit,
 }
 
 #[derive(Debug, Clone)]
@@ -223,30 +209,7 @@ pub struct BrowserOutcomeCounts {
 
 impl Repositories {
     pub fn new(pool: SqlitePool) -> Self {
-        Self {
-            pool,
-            #[cfg(test)]
-            memory_write_observer: None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn observe_memory_writes(
-        mut self,
-        observer: impl Fn(MemoryWriteBoundary) -> futures_util::future::BoxFuture<'static, ()>
-            + Send
-            + Sync
-            + 'static,
-    ) -> Self {
-        self.memory_write_observer = Some(std::sync::Arc::new(observer));
-        self
-    }
-
-    #[cfg(test)]
-    async fn memory_write_boundary(&self, boundary: MemoryWriteBoundary) {
-        if let Some(observer) = &self.memory_write_observer {
-            observer(boundary).await;
-        }
+        Self { pool }
     }
 
     pub async fn declare_browser_action(
@@ -1716,21 +1679,6 @@ impl Repositories {
         self.delete_memory_inner(profile, id, false, None).await
     }
 
-    /// Agent deletion honors the project's memory gate at the write boundary.
-    /// Explicit user deletion remains unconditional through `delete_memory`.
-    pub(crate) async fn forget_memory(&self, profile: &str, id: &str) -> Result<(), AppError> {
-        self.delete_memory_inner(profile, id, true, None).await
-    }
-
-    pub(crate) async fn forget_memory_authorized(
-        &self,
-        profile: &str,
-        id: &str,
-        authority: Option<McpMutation<'_>>,
-    ) -> Result<(), AppError> {
-        self.delete_memory_inner(profile, id, true, authority).await
-    }
-
     async fn delete_memory_inner(
         &self,
         profile: &str,
@@ -1738,9 +1686,6 @@ impl Repositories {
         enforce_project_gate: bool,
         authority: Option<McpMutation<'_>>,
     ) -> Result<(), AppError> {
-        #[cfg(test)]
-        self.memory_write_boundary(MemoryWriteBoundary::BeforeDeleteTransaction)
-            .await;
         let mut tx = if enforce_project_gate {
             // Reserve the writer before reading the project. No concurrent
             // toggle can commit between this validation and the DELETE.
@@ -1794,9 +1739,6 @@ impl Repositories {
             .bind(timestamp())
             .execute(&mut *tx)
             .await?;
-        #[cfg(test)]
-        self.memory_write_boundary(MemoryWriteBoundary::BeforeDeleteCommit)
-            .await;
         if let Some(authority) = authority {
             authority.before_commit(profile)?;
         }
@@ -3267,18 +3209,6 @@ impl Repositories {
             .execute(&mut *tx)
             .await?;
         query("DELETE FROM session_folders WHERE folder_id = ?")
-            .bind(folder_id)
-            .execute(&mut *tx)
-            .await?;
-        query(
-            "INSERT INTO memory_tombstones (id, deleted_at)
-             SELECT id, ? FROM memories WHERE folder_id = ?",
-        )
-        .bind(&now)
-        .bind(folder_id)
-        .execute(&mut *tx)
-        .await?;
-        query("DELETE FROM memories WHERE folder_id = ?")
             .bind(folder_id)
             .execute(&mut *tx)
             .await?;
@@ -5910,16 +5840,6 @@ pub(crate) enum McpMutation<'a> {
 }
 
 impl<'a> McpMutation<'a> {
-    pub(crate) fn from_turn(
-        (session, run, authority): (
-            &'a str,
-            &'a str,
-            &'a crate::domain::turn_authority::TurnAuthority,
-        ),
-    ) -> Self {
-        Self::Turn(session, run, authority)
-    }
-
     pub(crate) async fn guard(
         self,
         tx: &mut sqlx::transaction::Transaction<'_, Sqlite>,
@@ -9444,7 +9364,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_folder_removes_scoped_memories_and_writes_tombstones() {
+    async fn deleting_folder_preserves_legacy_memories_and_foreign_keys() {
         let repos = test_repositories().await;
         let folder = repos
             .create_folder("default", "Archived project", None)
@@ -9490,19 +9410,22 @@ mod tests {
             .list_memories("default", None, true)
             .await
             .expect("list remaining memories");
-        assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().any(|memory| memory.id == global.id));
         assert!(remaining.iter().any(|memory| memory.id == retained.id));
-        let tombstones = query("SELECT id FROM memory_tombstones ORDER BY id")
+        for id in [first_deleted.id, second_deleted.id] {
+            assert!(query("SELECT id FROM memories WHERE id=? AND folder_id=?")
+                .bind(id)
+                .bind(&folder.id)
+                .fetch_optional(&repos.pool)
+                .await
+                .unwrap()
+                .is_some());
+        }
+        assert!(query("PRAGMA foreign_key_check")
             .fetch_all(&repos.pool)
             .await
-            .expect("list tombstones")
-            .into_iter()
-            .map(|row| row.get::<String, _>("id"))
-            .collect::<Vec<_>>();
-        assert_eq!(tombstones.len(), 2);
-        assert!(tombstones.contains(&first_deleted.id));
-        assert!(tombstones.contains(&second_deleted.id));
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

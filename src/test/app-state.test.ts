@@ -68,9 +68,7 @@ describe("notesReducer", () => {
   });
   it("loads bootstrap data and selects the first note", () => {
     const payload: BootstrapResponse = {
-      folders: [
-        { id: "folder-1", name: "Ideas", memoryDisabled: false, createdAt: now, updatedAt: now },
-      ],
+      folders: [{ id: "folder-1", name: "Ideas", createdAt: now, updatedAt: now }],
       notes: [note({ id: "note-2", title: "Second" }), note({ id: "note-1", title: "First" })],
       activeRecoveries: [],
     };
@@ -85,12 +83,11 @@ describe("notesReducer", () => {
     expect(state.selectedNoteId).toBe("note-2");
   });
 
-  it("upserts a folder when a concurrent import returns an existing folder", () => {
+  it("upserts a folder when a concurrent creation returns an existing folder", () => {
     const folder = {
       id: "folder-1",
       name: "Project",
-      memoryDisabled: false,
-      localPath: "/Users/alex/code/project",
+
       createdAt: now,
       updatedAt: now,
     };
@@ -390,11 +387,11 @@ describe("notesReducer", () => {
       type: "bootstrapLoaded",
       payload: {
         folders: [
-          { id: "folder-1", name: "Inbox", memoryDisabled: false, createdAt: now, updatedAt: now },
+          { id: "folder-1", name: "Inbox", createdAt: now, updatedAt: now },
           {
             id: "folder-2",
             name: "Archive",
-            memoryDisabled: false,
+
             createdAt: now,
             updatedAt: now,
           },
@@ -417,29 +414,14 @@ describe("notesReducer", () => {
       folder: {
         id: "folder-1",
         name: "Triage",
-        memoryDisabled: false,
+
         createdAt: now,
         updatedAt: now,
       },
     });
     expect(renamed.folders.map((folder) => folder.name)).toEqual(["Archive", "Triage"]);
 
-    const updated = notesReducer(renamed, {
-      type: "folderUpdated",
-      folder: {
-        id: "folder-1",
-        name: "Triage",
-        instructions: "Keep answers concise",
-        memoryDisabled: true,
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
-    expect(updated.folders.find((folder) => folder.id === "folder-1")).toEqual(
-      expect.objectContaining({ instructions: "Keep answers concise", memoryDisabled: true }),
-    );
-
-    const deleted = notesReducer(updated, {
+    const deleted = notesReducer(renamed, {
       type: "folderDeleted",
       folderId: "folder-1",
     });

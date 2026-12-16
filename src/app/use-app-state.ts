@@ -47,33 +47,15 @@ export function useAppState() {
   // is opened so "back" lands the user where they were, not on Notes.
   const [settingsReturnView, setSettingsReturnView] = useState<SidebarView>("today");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
-  // When the Memory tab is opened from a project ("Manage memories"), the
-  // manager pre-filters to that project. Cleared on any normal tab navigation.
-  const [memoryFolderFilter, setMemoryFolderFilter] = useState<string | undefined>();
   const openSettings = useCallback((tab?: SettingsTab) => {
     const returnView = activeViewRef.current;
     if (returnView !== "settings") {
       setSettingsReturnView(returnView);
     }
-    setMemoryFolderFilter(undefined);
     if (tab !== undefined) setSettingsTab(normalizeSettingsTab(tab));
     setActiveView("settings");
   }, []);
-  // Deep-link into Settings > Memory filtered to a project (from the project
-  // settings dialog's "Manage memories").
-  const openMemorySettings = useCallback((folderId?: string) => {
-    const returnView = activeViewRef.current;
-    if (returnView !== "settings") {
-      setSettingsReturnView(returnView);
-    }
-    setMemoryFolderFilter(folderId);
-    setSettingsTab("memory");
-    setActiveView("settings");
-  }, []);
-  // Any deliberate tab change clears the project pre-filter so opening Memory
-  // from the settings nav shows all memories, not a stale project scope.
   const changeSettingsTab = useCallback((tab: SettingsTab) => {
-    setMemoryFolderFilter(undefined);
     setSettingsTab(normalizeSettingsTab(tab));
   }, []);
   const [originFolderId, setOriginFolderId] = useState<string | undefined>();
@@ -190,9 +172,7 @@ export function useAppState() {
     setSettingsReturnView,
     settingsTab,
     setSettingsTab,
-    memoryFolderFilter,
     openSettings,
-    openMemorySettings,
     changeSettingsTab,
     originFolderId,
     setOriginFolderId,

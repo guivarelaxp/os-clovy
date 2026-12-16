@@ -1,21 +1,21 @@
-import { describe, expect, it } from "vitest";
-import { computerUseBundleIdentifier } from "../../scripts/computer-use-dev.mjs";
+import { describe, it, expect } from "./script-test.mjs";
+import { devHelperBundleIdentifier } from "../../scripts/dev-helper-identity.mjs";
 
-describe("Computer use development identity", () => {
-  const baseIdentifier = "dev.guilhermexp.clovy.computer-use-driver";
+describe("Local helper development identity", () => {
+  const baseIdentifier = "dev.guilhermexp.clovy.local-transcriber";
 
   it("is stable within a worktree and isolated between worktrees", () => {
-    const first = computerUseBundleIdentifier({
+    const first = devHelperBundleIdentifier({
       baseIdentifier,
       profile: "debug",
       worktreeRoot: "/tmp/clovy-worktree-a",
     });
-    const same = computerUseBundleIdentifier({
+    const same = devHelperBundleIdentifier({
       baseIdentifier,
       profile: "debug",
       worktreeRoot: "/tmp/clovy-worktree-a",
     });
-    const second = computerUseBundleIdentifier({
+    const second = devHelperBundleIdentifier({
       baseIdentifier,
       profile: "debug",
       worktreeRoot: "/tmp/clovy-worktree-b",
@@ -23,12 +23,12 @@ describe("Computer use development identity", () => {
 
     expect(first).toBe(same);
     expect(first).not.toBe(second);
-    expect(first).toMatch(/^dev\.guilhermexp\.clovy\.computer-use-driver\.dev\.w[0-9a-f]{12}$/);
+    expect(first).toMatch(/^dev\.guilhermexp\.clovy\.local-transcriber\.dev\.w[0-9a-f]{12}$/);
   });
 
   it("keeps the production bundle identifier fixed", () => {
     expect(
-      computerUseBundleIdentifier({
+      devHelperBundleIdentifier({
         baseIdentifier,
         profile: "release",
         worktreeRoot: "/tmp/any-worktree",

@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { catalogs } from "../i18n/catalog";
 
-// Copy the Windows app shows about CLIs, gh, memories, and activity must speak
+// Copy the Windows app shows about CLIs, gh, and activity must speak
 // of the computer, not "this Mac".
 const keys = [
   "lib.errors.llm.cliNotInstalled",
   "settingsPanels.connectors.viaGhTip",
-  "settingsPanels.memory.blurb",
   "dayIntelligence.provider.missingDescription",
 ];
 

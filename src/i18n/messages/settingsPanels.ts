@@ -1,135 +1,9 @@
 import { defineMessages } from "../define";
 
-// Settings panels (agent, plugins/connectors, memory, model
-// pickers) plus the connector approvals tray and the Computer use control.
+// Settings panels (agent, plugins/connectors, model
+// pickers) plus the connector approvals tray.
 export default defineMessages({
   en: {
-    "settingsPanels.browserUse.name": "Browser use",
-    "settingsPanels.browserUse.stateUnavailable":
-      "Browser session state is unavailable. Reopen Plugins to check again.",
-    "settingsPanels.browserUse.description":
-      "A separate Clovy browser with saved logins. Works in the background and opens a window when needed.",
-    "settingsPanels.browserUse.enableAria": "Enable browser use",
-    "settingsPanels.browserUse.privacy":
-      "Page text and screenshots may be sent to your configured AI model. Sign in yourself using Take over. Stopping keeps saved logins; routines use a separate anonymous profile.",
-    "settingsPanels.browserUse.background": "Clovy browser - background",
-    "settingsPanels.browserUse.visible": "Clovy browser - visible",
-    "settingsPanels.browserUse.paused": "Clovy browser - visible, you have control",
-    "settingsPanels.browserUse.pausedBackground": "Clovy browser - control paused",
-    "settingsPanels.browserUse.pausedBackgroundHelp":
-      "Agent actions and capture are paused. The browser window has not opened yet.",
-    "settingsPanels.browserUse.pausedHelp":
-      "Agent actions and capture are paused. Finish signing in, then explicitly resume agent control.",
-    "settingsPanels.browserUse.takeover": "Take over to sign in",
-    "settingsPanels.browserUse.resume": "Resume agent control",
-    "settingsPanels.browserUse.stop": "Stop browser task",
-
-    "settingsPanels.mcp.secretMapInvalid":
-      "{label} must be a JSON object whose values are strings.",
-    "settingsPanels.mcp.toolsAvailable": {
-      one: "{count} tool available",
-      other: "{count} tools available",
-    },
-    "settingsPanels.mcp.waitingForBrowser": "Waiting for browser sign-in",
-    "settingsPanels.mcp.oauthConnected": "OAuth connected",
-    "settingsPanels.mcp.addVercel": "Add Vercel",
-    "settingsPanels.mcp.vercelPrerequisite":
-      "Vercel must accept Clovy as an OAuth client. Connecting also requires your consent in the browser.",
-    "settingsPanels.mcp.managedOrigin": "Managed by Clovy",
-    "settingsPanels.mcp.phaseConnect": "Connection",
-    "settingsPanels.mcp.phaseDiscover": "Discovery",
-    "settingsPanels.mcp.phaseRefresh": "Authorization renewal",
-    "settingsPanels.mcp.phaseCall": "Tool call",
-    "settingsPanels.mcp.phaseDisconnect": "Disconnection",
-    "settingsPanels.mcp.actionConnect": "Connect this server",
-    "settingsPanels.mcp.actionReconnect": "Reconnect this server",
-    "settingsPanels.mcp.actionConfigure": "Review server configuration",
-    "settingsPanels.mcp.actionPermission": "Review permissions with the server owner",
-    "settingsPanels.mcp.actionConsent": "Review consent at the provider",
-    "settingsPanels.mcp.actionRevoke": "Revoke the grant at the provider",
-    "settingsPanels.mcp.actionClientApproval":
-      "Confirm provider approval of the Clovy OAuth client",
-    "settingsPanels.mcp.actionInspect": "Check the server before retrying",
-    "settingsPanels.mcp.actionCleanup": "Disconnect again to retry local cleanup",
-    "settingsPanels.mcp.actionStorage": "Check local database and secure storage access",
-    "settingsPanels.mcp.actionConnection": "Check the server connection",
-    "settingsPanels.mcp.actionServer": "Check the tool and server response",
-    "settingsPanels.mcp.actionInteractiveClient":
-      "Open {server} in an MCP client that supports interactive requests",
-    "settingsPanels.mcp.healthConnected": "Last check: connected",
-    "settingsPanels.mcp.healthReconnect": "Last check: reconnect required",
-    "settingsPanels.mcp.healthUnavailable": "Last check: unavailable",
-    "settingsPanels.mcp.disconnect": "Disconnect",
-    "settingsPanels.mcp.localCleared": "Local credentials cleared",
-    "settingsPanels.mcp.remoteRevoked": "Provider accepted revocation",
-    "settingsPanels.mcp.revocationHistoryWarning":
-      "An earlier OAuth authorization may still be active. Review and revoke it at the provider.",
-    "settingsPanels.mcp.connectCleanupWarning":
-      "An incomplete OAuth connection still needs cleanup. Disconnect to retry, or revoke its grant at the provider.",
-    "settingsPanels.mcp.remoteRevokeFailed": "Remote revocation failed",
-    "settingsPanels.mcp.remoteRevokeUnavailable": "Remote revocation unavailable",
-    "settingsPanels.mcp.localClearUnconfirmed": "Local credential removal was not confirmed",
-    "settingsPanels.mcp.previousCredentialPending":
-      "Previous credential still needs removal; disconnect to retry",
-    "settingsPanels.mcp.environment": "Environment",
-    "settingsPanels.mcp.headers": "Headers",
-    "settingsPanels.mcp.heading": "Custom MCP servers",
-    "settingsPanels.mcp.addServer": "Add server",
-    "settingsPanels.mcp.description":
-      "Add local or remote tools to Clovy. Credentials stay in your system keychain.",
-    "settingsPanels.mcp.loading": "Loading MCP servers...",
-    "settingsPanels.mcp.emptyTitle": "No custom servers",
-    "settingsPanels.mcp.emptyBody":
-      "Connected plugins still work. Add a custom server when you need another tool.",
-    "settingsPanels.mcp.needsReviewSuffix": " - Needs review",
-    "settingsPanels.mcp.reconnect": "Reconnect",
-    "settingsPanels.mcp.connect": "Connect",
-    "settingsPanels.mcp.configureName": "Configure {name}",
-    "settingsPanels.mcp.testName": "Test {name}",
-    "settingsPanels.mcp.deleteName": "Delete {name}",
-    "settingsPanels.mcp.enabledName": "{name} enabled",
-    "settingsPanels.mcp.addTitle": "Add MCP server",
-    "settingsPanels.mcp.editDescription":
-      "Blank secret fields keep the credentials already saved in your system keychain.",
-    "settingsPanels.mcp.addDescription":
-      "Clovy discovers tools directly from this server. Secret values are saved only in your system keychain.",
-    "settingsPanels.mcp.saveChanges": "Save changes",
-    "settingsPanels.mcp.legacyOauth":
-      "This server used OAuth previously. Save any configuration changes, then use Connect to sign in again. Tokens stay in your system keychain.",
-    "settingsPanels.mcp.name": "Name",
-    "settingsPanels.mcp.transport": "Transport",
-    "settingsPanels.mcp.transportStdio": "Local process (stdio)",
-    "settingsPanels.mcp.command": "Command",
-    "settingsPanels.mcp.arguments": "Arguments, one per line",
-    "settingsPanels.mcp.authenticateOauth": "Authenticate with OAuth",
-    "settingsPanels.mcp.envVars": "Environment variables (JSON)",
-    "settingsPanels.mcp.httpHeaders": "HTTP headers (JSON)",
-    "settingsPanels.mcp.allowedTools": "Allowed tools, one per line",
-    "settingsPanels.mcp.allowedToolsPlaceholder": "Leave blank to allow every discovered tool",
-    "settingsPanels.mcp.blockedTools": "Blocked tools, one per line",
-    "settingsPanels.mcp.approvalTools": "Tools that require approval, one per line",
-    "settingsPanels.mcp.requireApprovalAll": "Require approval for every tool",
-    "settingsPanels.mcp.allowSandboxed": "Allow during sandboxed runs",
-    "settingsPanels.mcp.allowSandboxedMacos": "Allow during sandboxed runs on macOS",
-    "settingsPanels.mcp.deleteTitleName": "Delete {name}?",
-    "settingsPanels.mcp.deleteTitle": "Delete MCP server?",
-    "settingsPanels.mcp.deleteDescription":
-      "Clovy will remove this server and its keychain credentials. This cannot be undone.",
-    "settingsPanels.mcp.deleteServer": "Delete server",
-    "settingsPanels.mcp.deleting": "Deleting...",
-    "settingsPanels.skills.title": "Skills",
-    "settingsPanels.skills.description":
-      "Manage the skills Clovy can load for routines and MCP tools.",
-    "settingsPanels.skills.disableSkill": "Disable {name}",
-    "settingsPanels.skills.enableSkill": "Enable {name}",
-    "settingsPanels.skills.noSkills": "No skills found.",
-    "settingsPanels.skills.editSkillName": "Edit {name}",
-    "settingsPanels.skills.editSkill": "Edit skill",
-    "settingsPanels.skills.editSkillDescription":
-      "Update the managed instructions Clovy loads for this skill.",
-    "settingsPanels.skills.saveSkill": "Save skill",
-    "settingsPanels.skills.skillInstructions": "Skill instructions",
-    "settingsPanels.skills.updateError": "Could not update the skill.",
     "settingsPanels.connectors.blurbGoogle":
       "Mail and calendar for briefings, triage, and meeting prep.",
     "settingsPanels.connectors.blurbLinear":
@@ -207,7 +81,7 @@ export default defineMessages({
     "settingsPanels.connectors.disconnectedLocally":
       "Disconnected {name} locally. Clovy could not confirm revocation with {provider}; you can remove Clovy in {provider} settings.",
     "settingsPanels.connectors.disconnectedName": "Disconnected {name}",
-    "settingsPanels.connectors.title": "Plugins",
+    "settingsPanels.connectors.title": "Connectors",
     "settingsPanels.connectors.blurb":
       "Connect apps and services in local mode. Tokens stay in your Mac's Keychain, and provider calls go straight from this device. When an AI feature uses plugin content, that content goes to your chosen model provider. Choose a local model to keep inference on this device.",
     "settingsPanels.connectors.notConfigured": "{provider} isn't configured in this build.",
@@ -223,7 +97,6 @@ export default defineMessages({
     "settingsPanels.connectors.reconnectName": "Reconnect {name}",
     "settingsPanels.connectors.disconnectName": "Disconnect {name}",
     "settingsPanels.connectors.addAccess": "Add access",
-    "settingsPanels.connectors.advanced": "Advanced",
     "settingsPanels.connectors.linearFinishReconnect":
       "Finish reconnecting Linear in your browser. You can cancel this request at any time.",
     "settingsPanels.connectors.linearFinishConnect":
@@ -239,7 +112,7 @@ export default defineMessages({
     "settingsPanels.connectors.connectErrorAria": "Connect error",
     "settingsPanels.connectors.disconnectTitle": "Disconnect {name}?",
     "settingsPanels.connectors.disconnectDescription":
-      "Clovy stops using this account and removes its tokens from your Keychain. Routines that rely on it will fail until you reconnect.",
+      "Clovy stops using this account and removes its tokens from your Keychain.",
     "settingsPanels.connectors.revokeWith": "Also revoke Clovy's access with {provider}",
     "settingsPanels.connectors.viaGh": "via gh",
     "settingsPanels.connectors.viaGhTip":
@@ -250,41 +123,6 @@ export default defineMessages({
     "settingsPanels.connectors.disconnectGhDescription":
       "Clovy stops using your GitHub CLI login and stops connecting through it on its own. gh itself stays signed in.",
     "settingsPanels.connectors.revokeWithProvider": "Also revoke Clovy's access with the provider",
-    "settingsPanels.memory.toggleError":
-      "Your memory setting was saved, but Clovy could not finish applying it. Quit and reopen Clovy before starting another agent run.",
-    "settingsPanels.memory.allProjects": "All projects",
-    "settingsPanels.memory.general": "General",
-    "settingsPanels.memory.addMemory": "Add memory",
-    "settingsPanels.memory.title": "Memory",
-    "settingsPanels.memory.blurb":
-      "Everything Clovy remembers, across every project. Memories stay on this computer.",
-    "settingsPanels.memory.enableTitle": "Let Clovy remember things",
-    "settingsPanels.memory.enableDescription":
-      "Clovy can save useful details across sessions and use them when they are relevant.",
-    "settingsPanels.memory.offHint":
-      "Memory is off. Saved memories remain visible, but Clovy cannot add or update them.",
-    "settingsPanels.memory.savedMemories": "Saved memories",
-    "settingsPanels.memory.emptyTitle": "Nothing remembered yet",
-    "settingsPanels.memory.emptyDescription":
-      "Clovy saves useful details as you work together and brings them back when they're relevant. What it remembers shows up here.",
-    "settingsPanels.memory.managerDescription":
-      "Everything Clovy has remembered, across every project. Search, filter by project, edit, or delete.",
-    "settingsPanels.memory.search": "Search memories",
-    "settingsPanels.memory.filterByProject": "Filter memories by project",
-    "settingsPanels.memory.noResults": "No memories match your search.",
-    "settingsPanels.memory.addedByClovy": "Added by Clovy",
-    "settingsPanels.memory.addedByYou": "Added by you",
-    "settingsPanels.memory.openProject": "Open project {name}",
-    "settingsPanels.memory.editMemory": "Edit memory",
-    "settingsPanels.memory.deleteMemory": "Delete memory",
-    "settingsPanels.memory.saveChanges": "Save changes",
-    "settingsPanels.memory.deleteTitle": "Delete memory?",
-    "settingsPanels.memory.deleteDescription": "This permanently removes this memory from Clovy.",
-    "settingsPanels.memory.memoryLabel": "Memory",
-    "settingsPanels.memory.projectLabel": "Project",
-    "settingsPanels.memory.projectHint": "Optional. Choose General to apply everywhere.",
-    "settingsPanels.memory.selectProject": "Select a project",
-    "settingsPanels.memory.memoryProject": "Memory project",
     "settingsPanels.models.private": "Private",
     "settingsPanels.models.uncensored": "Uncensored",
     "settingsPanels.models.detailsUnavailable": "Model details unavailable",
@@ -347,58 +185,6 @@ export default defineMessages({
     "settingsPanels.approvals.approveItem": "Approve {summary}",
     "settingsPanels.approvals.deny": "Deny",
     "settingsPanels.approvals.approve": "Approve",
-    "settingsPanels.computerUse.status.checking": "Checking",
-    "settingsPanels.computerUse.status.unavailable": "Unavailable",
-    "settingsPanels.computerUse.status.driverUnavailable": "Driver unavailable",
-    "settingsPanels.computerUse.status.off": "Off",
-    "settingsPanels.computerUse.status.ready": "Ready",
-    "settingsPanels.computerUse.status.needsMacosAccess": "Needs macOS access",
-    "settingsPanels.computerUse.status.needsInteractiveDesktop": "Desktop unavailable",
-    "settingsPanels.computerUse.inputMode":
-      "Uses the background when supported. Actions that need focus or the pointer can use visible mode in the authorized window.",
-    "settingsPanels.computerUse.windowsReady":
-      "Interactive Windows desktop available. Protected windows and administrator prompts remain outside Computer use.",
-    "settingsPanels.computerUse.windowsRequirements":
-      "Unlock your Windows session and return to the normal desktop. Clovy cannot operate the lock screen, protected desktops or administrator prompts.",
-    "settingsPanels.computerUse.supportedPlatforms": "Computer use requires macOS or Windows.",
-    "settingsPanels.computerUse.requiredWhenEnabled": "Required when enabled",
-    "settingsPanels.computerUse.allowed": "Allowed",
-    "settingsPanels.computerUse.notAllowed": "Not allowed",
-    "settingsPanels.computerUse.offMessage":
-      "Computer use is off. Active work and pending actions were stopped.",
-    "settingsPanels.computerUse.stoppedMessage":
-      "Computer use stopped. The grant stays on for your next attended task.",
-    "settingsPanels.computerUse.name": "Computer use",
-    "settingsPanels.computerUse.privacyTip":
-      "On macOS, Accessibility and Screen Recording allow Clovy to inspect and operate the authorized window. Windows requires an interactive desktop with compatible access. Captures go only to the agent CLI running the turn through Clovy's MCP server. Your approval policy and app grants apply to every action. Captures are never analytics.",
-    "settingsPanels.computerUse.privacyAria": "Computer use privacy and permissions",
-    "settingsPanels.computerUse.subtitle":
-      "Operate supported apps during attended tasks, following your approval policy and app grants.",
-    "settingsPanels.computerUse.enableAria": "Enable Computer use",
-    "settingsPanels.computerUse.driverUnavailableTitle": "Bundled driver unavailable",
-    "settingsPanels.computerUse.driverUnavailableBody":
-      "This build does not contain the pinned Computer use driver. Reinstall or update Clovy.",
-    "settingsPanels.computerUse.step": "Step {step} of {total}",
-    "settingsPanels.computerUse.allowAccessibility": "Allow Accessibility",
-    "settingsPanels.computerUse.allowScreenRecording": "Allow Screen recording",
-    "settingsPanels.computerUse.accessibilityHelp":
-      "Open System Settings, find <strong>Clovy Computer Use Driver</strong>, and turn it on. Then return to Clovy. This page updates automatically.",
-    "settingsPanels.computerUse.screenRecordingHelp":
-      "Open System Settings, find <strong>Clovy</strong>, and turn it on. macOS assigns Screen recording to Clovy itself. Then return here. This page updates automatically.",
-    "settingsPanels.computerUse.openAccessibilitySettings": "Open Accessibility settings",
-    "settingsPanels.computerUse.openScreenRecordingSettings": "Open Screen recording settings",
-    "settingsPanels.computerUse.driverNotListed": "Driver is not in the list?",
-    "settingsPanels.computerUse.clovyNotListed": "Clovy is not in the list?",
-    "settingsPanels.computerUse.dragHelperBelow":
-      "Drag the helper below into the open System Settings list, then turn it on.",
-    "settingsPanels.computerUse.dragClovyBelow":
-      "Drag Clovy below into the open System Settings list, then turn it on.",
-    "settingsPanels.computerUse.dragAria": "Drag {name} to the open System Settings list",
-    "settingsPanels.computerUse.dragInto": "Drag into System Settings",
-    "settingsPanels.computerUse.setupProgress": "Setup progress",
-    "settingsPanels.computerUse.accessibility": "Accessibility",
-    "settingsPanels.computerUse.screenRecording": "Screen recording",
-    "settingsPanels.computerUse.stopTask": "Stop current task",
 
     "settingsPanels.llm.heading": "LLM providers",
     "settingsPanels.llm.description":
@@ -415,8 +201,7 @@ export default defineMessages({
     "settingsPanels.llm.providerNone": "None",
     "settingsPanels.llm.notInstalledSuffix": " (not installed)",
     "settingsPanels.llm.toolsOnSuffix": " (tools can't be turned off)",
-    "settingsPanels.llm.toolsOnReason":
-      "This CLI keeps its tools enabled and is available for routine runs.",
+    "settingsPanels.llm.toolsOnReason": "This CLI keeps its tools enabled.",
     "settingsPanels.llm.clisHeading": "Agent CLIs",
     "settingsPanels.llm.clisDescription": "Installed CLI agents detected on your machine.",
     "settingsPanels.llm.refreshClis": "Check again",
@@ -465,134 +250,6 @@ export default defineMessages({
     "settingsPanels.llm.loading": "Loading LLM providers...",
   },
   "pt-BR": {
-    "settingsPanels.browserUse.name": "Uso do navegador",
-    "settingsPanels.browserUse.stateUnavailable":
-      "O estado da sessão do navegador está indisponível. Reabra Plugins para verificar de novo.",
-    "settingsPanels.browserUse.description":
-      "Um navegador separado do Clovy com logins salvos. Trabalha em segundo plano e abre uma janela quando necessário.",
-    "settingsPanels.browserUse.enableAria": "Ativar uso do navegador",
-    "settingsPanels.browserUse.privacy":
-      "Textos e capturas de tela podem ser enviados ao modelo de IA configurado. Entre na sua conta usando Assumir controle. Parar mantém os logins salvos; rotinas usam um perfil anônimo separado.",
-    "settingsPanels.browserUse.background": "Navegador do Clovy - segundo plano",
-    "settingsPanels.browserUse.visible": "Navegador do Clovy - visível",
-    "settingsPanels.browserUse.paused": "Navegador do Clovy - visível, você tem o controle",
-    "settingsPanels.browserUse.pausedBackground": "Navegador do Clovy - controle pausado",
-    "settingsPanels.browserUse.pausedBackgroundHelp":
-      "Ações e capturas do agente estão pausadas. A janela do navegador ainda não abriu.",
-    "settingsPanels.browserUse.pausedHelp":
-      "Ações e capturas do agente estão pausadas. Termine o login e retome explicitamente o controle do agente.",
-    "settingsPanels.browserUse.takeover": "Assumir controle para entrar",
-    "settingsPanels.browserUse.resume": "Retomar controle do agente",
-    "settingsPanels.browserUse.stop": "Parar tarefa do navegador",
-
-    "settingsPanels.mcp.secretMapInvalid":
-      "{label} precisa ser um objeto JSON cujos valores sejam strings.",
-    "settingsPanels.mcp.toolsAvailable": {
-      one: "{count} ferramenta disponível",
-      other: "{count} ferramentas disponíveis",
-    },
-    "settingsPanels.mcp.waitingForBrowser": "Aguardando login no navegador",
-    "settingsPanels.mcp.oauthConnected": "OAuth conectado",
-    "settingsPanels.mcp.addVercel": "Adicionar Vercel",
-    "settingsPanels.mcp.vercelPrerequisite":
-      "A Vercel precisa aceitar o Clovy como cliente OAuth. A conexão também requer seu consentimento no navegador.",
-    "settingsPanels.mcp.managedOrigin": "Gerenciado pelo Clovy",
-    "settingsPanels.mcp.phaseConnect": "Conexão",
-    "settingsPanels.mcp.phaseDiscover": "Descoberta",
-    "settingsPanels.mcp.phaseRefresh": "Renovação da autorização",
-    "settingsPanels.mcp.phaseCall": "Chamada de ferramenta",
-    "settingsPanels.mcp.phaseDisconnect": "Desconexão",
-    "settingsPanels.mcp.actionConnect": "Conecte este servidor",
-    "settingsPanels.mcp.actionReconnect": "Reconecte este servidor",
-    "settingsPanels.mcp.actionConfigure": "Revise a configuração do servidor",
-    "settingsPanels.mcp.actionPermission": "Revise as permissões com o responsável pelo servidor",
-    "settingsPanels.mcp.actionConsent": "Revise o consentimento no provedor",
-    "settingsPanels.mcp.actionRevoke": "Revogue a autorização no provedor",
-    "settingsPanels.mcp.actionClientApproval":
-      "Confirme a aprovação do cliente OAuth Clovy pelo provedor",
-    "settingsPanels.mcp.actionInspect": "Verifique o servidor antes de tentar novamente",
-    "settingsPanels.mcp.actionCleanup": "Desconecte novamente para tentar a remoção local",
-    "settingsPanels.mcp.actionStorage":
-      "Verifique o acesso ao banco local e ao armazenamento seguro",
-    "settingsPanels.mcp.actionConnection": "Verifique a conexão com o servidor",
-    "settingsPanels.mcp.actionServer": "Verifique a ferramenta e a resposta do servidor",
-    "settingsPanels.mcp.actionInteractiveClient":
-      "Abra {server} em um cliente MCP que aceite solicitações interativas",
-    "settingsPanels.mcp.healthConnected": "Última verificação: conectado",
-    "settingsPanels.mcp.healthReconnect": "Última verificação: reconexão necessária",
-    "settingsPanels.mcp.healthUnavailable": "Última verificação: indisponível",
-    "settingsPanels.mcp.disconnect": "Desconectar",
-    "settingsPanels.mcp.localCleared": "Credenciais locais removidas",
-    "settingsPanels.mcp.remoteRevoked": "O provedor aceitou a revogação",
-    "settingsPanels.mcp.revocationHistoryWarning":
-      "Uma autorização OAuth anterior ainda pode estar ativa. Revise e revogue no provedor.",
-    "settingsPanels.mcp.connectCleanupWarning":
-      "Uma conexão OAuth incompleta ainda precisa de limpeza. Desconecte para tentar novamente ou revogue a autorização no provedor.",
-    "settingsPanels.mcp.remoteRevokeFailed": "Falha na revogação remota",
-    "settingsPanels.mcp.remoteRevokeUnavailable": "Revogação remota indisponível",
-    "settingsPanels.mcp.localClearUnconfirmed": "Remoção das credenciais locais não confirmada",
-    "settingsPanels.mcp.previousCredentialPending":
-      "A credencial anterior ainda precisa ser removida; desconecte para tentar novamente",
-    "settingsPanels.mcp.environment": "Ambiente",
-    "settingsPanels.mcp.headers": "Cabeçalhos",
-    "settingsPanels.mcp.heading": "Servidores MCP personalizados",
-    "settingsPanels.mcp.addServer": "Adicionar servidor",
-    "settingsPanels.mcp.description":
-      "Adicione ferramentas locais ou remotas ao Clovy. As credenciais ficam nas chaves do sistema.",
-    "settingsPanels.mcp.loading": "Carregando servidores MCP...",
-    "settingsPanels.mcp.emptyTitle": "Nenhum servidor personalizado",
-    "settingsPanels.mcp.emptyBody":
-      "Os plugins conectados continuam funcionando. Adicione um servidor personalizado quando precisar de outra ferramenta.",
-    "settingsPanels.mcp.needsReviewSuffix": " - Precisa de revisão",
-    "settingsPanels.mcp.reconnect": "Reconectar",
-    "settingsPanels.mcp.connect": "Conectar",
-    "settingsPanels.mcp.configureName": "Configurar {name}",
-    "settingsPanels.mcp.testName": "Testar {name}",
-    "settingsPanels.mcp.deleteName": "Excluir {name}",
-    "settingsPanels.mcp.enabledName": "{name} ativado",
-    "settingsPanels.mcp.addTitle": "Adicionar servidor MCP",
-    "settingsPanels.mcp.editDescription":
-      "Campos secretos em branco mantêm as credenciais já salvas nas chaves do sistema.",
-    "settingsPanels.mcp.addDescription":
-      "O Clovy descobre as ferramentas diretamente neste servidor. Valores secretos ficam salvos apenas nas chaves do sistema.",
-    "settingsPanels.mcp.saveChanges": "Salvar alterações",
-    "settingsPanels.mcp.legacyOauth":
-      "Este servidor usava OAuth antes. Salve as alterações de configuração e use Conectar para entrar de novo. Os tokens ficam nas chaves do sistema.",
-    "settingsPanels.mcp.name": "Nome",
-    "settingsPanels.mcp.transport": "Transporte",
-    "settingsPanels.mcp.transportStdio": "Processo local (stdio)",
-    "settingsPanels.mcp.command": "Comando",
-    "settingsPanels.mcp.arguments": "Argumentos, um por linha",
-    "settingsPanels.mcp.authenticateOauth": "Autenticar com OAuth",
-    "settingsPanels.mcp.envVars": "Variáveis de ambiente (JSON)",
-    "settingsPanels.mcp.httpHeaders": "Cabeçalhos HTTP (JSON)",
-    "settingsPanels.mcp.allowedTools": "Ferramentas permitidas, uma por linha",
-    "settingsPanels.mcp.allowedToolsPlaceholder":
-      "Deixe em branco para permitir todas as ferramentas encontradas",
-    "settingsPanels.mcp.blockedTools": "Ferramentas bloqueadas, uma por linha",
-    "settingsPanels.mcp.approvalTools": "Ferramentas que exigem aprovação, uma por linha",
-    "settingsPanels.mcp.requireApprovalAll": "Exigir aprovação para todas as ferramentas",
-    "settingsPanels.mcp.allowSandboxed": "Permitir em execuções isoladas",
-    "settingsPanels.mcp.allowSandboxedMacos": "Permitir em execuções isoladas no macOS",
-    "settingsPanels.mcp.deleteTitleName": "Excluir {name}?",
-    "settingsPanels.mcp.deleteTitle": "Excluir servidor MCP?",
-    "settingsPanels.mcp.deleteDescription":
-      "O Clovy vai remover este servidor e as credenciais dele nas chaves do sistema. Não é possível desfazer.",
-    "settingsPanels.mcp.deleteServer": "Excluir servidor",
-    "settingsPanels.mcp.deleting": "Excluindo...",
-    "settingsPanels.skills.title": "Skills",
-    "settingsPanels.skills.description":
-      "Gerencie as skills que o Clovy pode carregar para rotinas e ferramentas MCP.",
-    "settingsPanels.skills.disableSkill": "Desativar {name}",
-    "settingsPanels.skills.enableSkill": "Ativar {name}",
-    "settingsPanels.skills.noSkills": "Nenhuma skill encontrada.",
-    "settingsPanels.skills.editSkillName": "Editar {name}",
-    "settingsPanels.skills.editSkill": "Editar skill",
-    "settingsPanels.skills.editSkillDescription":
-      "Atualize as instruções gerenciadas que o Clovy carrega para esta skill.",
-    "settingsPanels.skills.saveSkill": "Salvar skill",
-    "settingsPanels.skills.skillInstructions": "Instruções da skill",
-    "settingsPanels.skills.updateError": "Não foi possível atualizar a skill.",
     "settingsPanels.connectors.blurbGoogle":
       "E-mail e agenda para resumos, triagem e preparação de reuniões.",
     "settingsPanels.connectors.blurbLinear":
@@ -673,7 +330,7 @@ export default defineMessages({
     "settingsPanels.connectors.disconnectedLocally":
       "{name} foi desconectado localmente. O Clovy não conseguiu confirmar a revogação com {provider}; você pode remover o Clovy nas configurações de {provider}.",
     "settingsPanels.connectors.disconnectedName": "{name} desconectado",
-    "settingsPanels.connectors.title": "Plugins",
+    "settingsPanels.connectors.title": "Conectores",
     "settingsPanels.connectors.blurb":
       "Conecte apps e serviços no modo local. Os tokens ficam nas Chaves do seu Mac, e as chamadas aos provedores saem direto deste dispositivo. Quando um recurso de IA usa conteúdo de um plugin, esse conteúdo vai para o provedor de modelo escolhido. Escolha um modelo local para manter a inferência neste dispositivo.",
     "settingsPanels.connectors.notConfigured": "{provider} não está configurado nesta versão.",
@@ -689,7 +346,6 @@ export default defineMessages({
     "settingsPanels.connectors.reconnectName": "Reconectar {name}",
     "settingsPanels.connectors.disconnectName": "Desconectar {name}",
     "settingsPanels.connectors.addAccess": "Adicionar acesso",
-    "settingsPanels.connectors.advanced": "Avançado",
     "settingsPanels.connectors.linearFinishReconnect":
       "Conclua a reconexão do Linear no navegador. Você pode cancelar este pedido a qualquer momento.",
     "settingsPanels.connectors.linearFinishConnect":
@@ -705,7 +361,7 @@ export default defineMessages({
     "settingsPanels.connectors.connectErrorAria": "Erro de conexão",
     "settingsPanels.connectors.disconnectTitle": "Desconectar {name}?",
     "settingsPanels.connectors.disconnectDescription":
-      "O Clovy deixa de usar esta conta e remove os tokens dela das suas Chaves. As rotinas que dependem dela vão falhar até você reconectar.",
+      "O Clovy deixa de usar esta conta e remove os tokens dela das suas Chaves.",
     "settingsPanels.connectors.revokeWith": "Também revogar o acesso do Clovy no {provider}",
     "settingsPanels.connectors.viaGh": "via gh",
     "settingsPanels.connectors.viaGhTip":
@@ -716,42 +372,6 @@ export default defineMessages({
     "settingsPanels.connectors.disconnectGhDescription":
       "O Clovy deixa de usar o login do GitHub CLI e não conecta mais por ele sozinho. O gh continua logado.",
     "settingsPanels.connectors.revokeWithProvider": "Também revogar o acesso do Clovy no provedor",
-    "settingsPanels.memory.toggleError":
-      "Sua configuração de memória foi salva, mas o Clovy não conseguiu terminar de aplicá-la. Feche e abra o Clovy de novo antes de iniciar outra execução do agente.",
-    "settingsPanels.memory.allProjects": "Todos os projetos",
-    "settingsPanels.memory.general": "Geral",
-    "settingsPanels.memory.addMemory": "Adicionar memória",
-    "settingsPanels.memory.title": "Memória",
-    "settingsPanels.memory.blurb":
-      "Tudo o que o Clovy lembra, em todos os projetos. As memórias ficam neste computador.",
-    "settingsPanels.memory.enableTitle": "Deixar o Clovy lembrar das coisas",
-    "settingsPanels.memory.enableDescription":
-      "O Clovy pode salvar detalhes úteis entre sessões e usá-los quando forem relevantes.",
-    "settingsPanels.memory.offHint":
-      "A memória está desativada. As memórias salvas continuam visíveis, mas o Clovy não pode adicionar nem atualizar nenhuma.",
-    "settingsPanels.memory.savedMemories": "Memórias salvas",
-    "settingsPanels.memory.emptyTitle": "Nada lembrado ainda",
-    "settingsPanels.memory.emptyDescription":
-      "O Clovy salva detalhes úteis enquanto vocês trabalham juntos e os traz de volta quando são relevantes. O que ele lembrar aparece aqui.",
-    "settingsPanels.memory.managerDescription":
-      "Tudo o que o Clovy lembrou, em todos os projetos. Busque, filtre por projeto, edite ou exclua.",
-    "settingsPanels.memory.search": "Buscar memórias",
-    "settingsPanels.memory.filterByProject": "Filtrar memórias por projeto",
-    "settingsPanels.memory.noResults": "Nenhuma memória corresponde à sua busca.",
-    "settingsPanels.memory.addedByClovy": "Adicionada pelo Clovy",
-    "settingsPanels.memory.addedByYou": "Adicionada por você",
-    "settingsPanels.memory.openProject": "Abrir projeto {name}",
-    "settingsPanels.memory.editMemory": "Editar memória",
-    "settingsPanels.memory.deleteMemory": "Excluir memória",
-    "settingsPanels.memory.saveChanges": "Salvar alterações",
-    "settingsPanels.memory.deleteTitle": "Excluir memória?",
-    "settingsPanels.memory.deleteDescription": "Isso remove esta memória do Clovy permanentemente.",
-    "settingsPanels.memory.memoryLabel": "Memória",
-    "settingsPanels.memory.projectLabel": "Projeto",
-    "settingsPanels.memory.projectHint":
-      "Opcional. Escolha Geral para aplicar em todos os lugares.",
-    "settingsPanels.memory.selectProject": "Selecione um projeto",
-    "settingsPanels.memory.memoryProject": "Projeto da memória",
     "settingsPanels.models.private": "Privado",
     "settingsPanels.models.uncensored": "Sem censura",
     "settingsPanels.models.detailsUnavailable": "Detalhes do modelo indisponíveis",
@@ -815,59 +435,6 @@ export default defineMessages({
     "settingsPanels.approvals.approveItem": "Aprovar {summary}",
     "settingsPanels.approvals.deny": "Negar",
     "settingsPanels.approvals.approve": "Aprovar",
-    "settingsPanels.computerUse.status.checking": "Verificando",
-    "settingsPanels.computerUse.status.unavailable": "Indisponível",
-    "settingsPanels.computerUse.status.driverUnavailable": "Driver indisponível",
-    "settingsPanels.computerUse.status.off": "Desativado",
-    "settingsPanels.computerUse.status.ready": "Pronto",
-    "settingsPanels.computerUse.status.needsMacosAccess": "Precisa de acesso no macOS",
-    "settingsPanels.computerUse.status.needsInteractiveDesktop": "Desktop indisponível",
-    "settingsPanels.computerUse.inputMode":
-      "Usa segundo plano quando possível. Ações que precisam de foco ou do ponteiro podem usar modo visível na janela autorizada.",
-    "settingsPanels.computerUse.windowsReady":
-      "Desktop interativo do Windows disponível. Janelas protegidas e solicitações de administrador continuam fora do uso do computador.",
-    "settingsPanels.computerUse.windowsRequirements":
-      "Desbloqueie a sessão do Windows e volte ao desktop normal. O Clovy não opera a tela de bloqueio, desktops protegidos ou solicitações de administrador.",
-    "settingsPanels.computerUse.supportedPlatforms": "O uso do computador requer macOS ou Windows.",
-    "settingsPanels.computerUse.requiredWhenEnabled": "Necessário quando ativado",
-    "settingsPanels.computerUse.allowed": "Permitido",
-    "settingsPanels.computerUse.notAllowed": "Não permitido",
-    "settingsPanels.computerUse.offMessage":
-      "O uso do computador está desativado. O trabalho ativo e as ações pendentes foram interrompidos.",
-    "settingsPanels.computerUse.stoppedMessage":
-      "O uso do computador foi interrompido. A permissão continua ativa para a sua próxima tarefa acompanhada.",
-    "settingsPanels.computerUse.name": "Uso do computador",
-    "settingsPanels.computerUse.privacyTip":
-      "No macOS, Acessibilidade e Gravação de tela permitem que o Clovy inspecione e opere a janela autorizada. O Windows requer um desktop interativo com acesso compatível. As capturas vão só para o CLI de agente que roda o turno pelo servidor MCP do Clovy. A política de aprovação e as permissões de app valem para cada ação. Capturas nunca são usadas para análises.",
-    "settingsPanels.computerUse.privacyAria": "Privacidade e permissões do uso do computador",
-    "settingsPanels.computerUse.subtitle":
-      "Opera apps compatíveis durante tarefas acompanhadas, seguindo a política de aprovação e as permissões de app.",
-    "settingsPanels.computerUse.enableAria": "Ativar uso do computador",
-    "settingsPanels.computerUse.driverUnavailableTitle": "Driver incluído indisponível",
-    "settingsPanels.computerUse.driverUnavailableBody":
-      "Esta versão não contém o driver fixado do uso do computador. Reinstale ou atualize o Clovy.",
-    "settingsPanels.computerUse.step": "Etapa {step} de {total}",
-    "settingsPanels.computerUse.allowAccessibility": "Permitir Acessibilidade",
-    "settingsPanels.computerUse.allowScreenRecording": "Permitir Gravação de tela",
-    "settingsPanels.computerUse.accessibilityHelp":
-      "Abra os Ajustes do Sistema, encontre <strong>Clovy Computer Use Driver</strong> e ative-o. Depois volte ao Clovy. Esta página se atualiza automaticamente.",
-    "settingsPanels.computerUse.screenRecordingHelp":
-      "Abra os Ajustes do Sistema, encontre <strong>Clovy</strong> e ative-o. O macOS atribui a Gravação de tela ao próprio Clovy. Depois volte aqui. Esta página se atualiza automaticamente.",
-    "settingsPanels.computerUse.openAccessibilitySettings": "Abrir ajustes de Acessibilidade",
-    "settingsPanels.computerUse.openScreenRecordingSettings": "Abrir ajustes de Gravação de tela",
-    "settingsPanels.computerUse.driverNotListed": "O driver não está na lista?",
-    "settingsPanels.computerUse.clovyNotListed": "O Clovy não está na lista?",
-    "settingsPanels.computerUse.dragHelperBelow":
-      "Arraste o auxiliar abaixo para a lista aberta dos Ajustes do Sistema e ative-o.",
-    "settingsPanels.computerUse.dragClovyBelow":
-      "Arraste o Clovy abaixo para a lista aberta dos Ajustes do Sistema e ative-o.",
-    "settingsPanels.computerUse.dragAria":
-      "Arrastar {name} para a lista aberta dos Ajustes do Sistema",
-    "settingsPanels.computerUse.dragInto": "Arraste para os Ajustes do Sistema",
-    "settingsPanels.computerUse.setupProgress": "Progresso da configuração",
-    "settingsPanels.computerUse.accessibility": "Acessibilidade",
-    "settingsPanels.computerUse.screenRecording": "Gravação de tela",
-    "settingsPanels.computerUse.stopTask": "Parar tarefa atual",
 
     "settingsPanels.llm.heading": "Provedores de LLM",
     "settingsPanels.llm.description":
@@ -884,8 +451,7 @@ export default defineMessages({
     "settingsPanels.llm.providerNone": "Nenhum",
     "settingsPanels.llm.notInstalledSuffix": " (não instalado)",
     "settingsPanels.llm.toolsOnSuffix": " (ferramentas não podem ser desligadas)",
-    "settingsPanels.llm.toolsOnReason":
-      "Esta CLI mantém as ferramentas ativadas e pode executar rotinas.",
+    "settingsPanels.llm.toolsOnReason": "Esta CLI mantém as ferramentas ativadas.",
     "settingsPanels.llm.clisHeading": "CLIs de agentes",
     "settingsPanels.llm.clisDescription": "Agentes CLI instalados detectados em sua máquina.",
     "settingsPanels.llm.refreshClis": "Verificar novamente",

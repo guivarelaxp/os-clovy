@@ -11,7 +11,6 @@ import {
   AppSettingsRoute,
   FoldersWorkspaceRoute,
   NoteEditorRoute,
-  RoutinesViewRoute,
 } from "./workspace-lazy";
 
 export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies) {
@@ -35,7 +34,6 @@ export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies)
     handleFinishRecording,
     handleKeepRecordingAfterMeetingEnd,
     handleFlushNote,
-    handleFoldersImported,
     handlePauseRecording,
     handleRecovery,
     handleRemoveNoteFromFolder,
@@ -52,14 +50,12 @@ export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies)
     handleStartRecording,
     handleStopNowAfterMeetingEnd,
     handleUpdateNote,
-    memoryFolderFilter,
     meetingEndCountdown,
     microphoneBlocked,
     microphoneStatus,
     noteDetailScrollRef,
     noteToolbarActions,
     notesListRef,
-    openMemorySettings,
     openTab,
     originAllNotes,
     originFolder,
@@ -75,7 +71,6 @@ export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies)
     setMoveDialogNoteIds,
     setOriginAllNotes,
     setOriginFolderId,
-    setSettingsDetailPinned,
     setSettingsReturnView,
     setSettingsTab,
     settingsTab,
@@ -98,15 +93,8 @@ export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies)
       onEnableMicrophone={handleEnableMicrophone}
       onEnableAccessibility={handleEnableAccessibility}
       onEnableSystemAudio={handleEnableSystemAudio}
-      folders={state.folders}
-      memoryFolderFilter={memoryFolderFilter}
-      onOpenProject={(folderId) => {
-        handleSelectFolder(folderId);
-        setActiveView("folders");
-      }}
       activeTab={settingsTab}
       onTabChange={changeSettingsTab}
-      onDetailPinnedChange={setSettingsDetailPinned}
     />
   ) : activeView === "dictation" ? (
     <DictationHistoryView
@@ -131,8 +119,6 @@ export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies)
         setSettingsTab(tab ?? "activity");
       }}
     />
-  ) : activeView === "routines" ? (
-    <RoutinesViewRoute />
   ) : activeView === "notes" || activeView === "all-notes" ? (
     <NotesList
       ref={notesListRef}
@@ -170,11 +156,9 @@ export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies)
       }
       onSelectFolder={(folderId) => handleSelectFolder(folderId)}
       onCreateFolder={(name, description) => handleCreateFolder(name, description)}
-      onFoldersImported={handleFoldersImported}
       onRenameFolder={(folderId, name, description) =>
         handleRenameFolder(folderId, name, description)
       }
-      onFolderUpdated={(folder) => dispatch({ type: "folderUpdated", folder })}
       onDeleteFolder={(folderId) => handleDeleteFolder(folderId)}
       onCreateNote={(folderId) => void handleCreateNote(folderId)}
       onSelectNote={(noteId) => {
@@ -201,7 +185,6 @@ export function renderAppWorkspace(dependencies: RenderAppWorkspaceDependencies)
       }
       onOpenMoveDialog={(noteId) => setMoveDialogNoteIds([noteId])}
       onDeleteNote={(noteId) => void handleDeleteNote(noteId)}
-      onManageProjectMemory={(folderId) => openMemorySettings(folderId)}
     />
   ) : selectedNote ? (
     <div className="note-shell">

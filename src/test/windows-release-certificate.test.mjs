@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, it, expect } from "./script-test.mjs";
 
 // The owner signs Windows releases with a self-signed code-signing certificate
 // (openspec change windows-certificado-proprio). verify-windows-artifacts.ps1

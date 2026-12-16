@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { computerUseBundleIdentifier } from "./computer-use-dev.mjs";
+import { devHelperBundleIdentifier } from "./dev-helper-identity.mjs";
 import {
   DEV_SIGNING_IDENTITY_ENV,
   resolveDevSigningIdentity,
@@ -56,7 +56,7 @@ const outputDigest = path.join(root, ".tauri-helper/local-transcriber-executable
 const executableDigest = () => createHash("sha256").update(readFileSync(executable)).digest("hex");
 const config = JSON.parse(readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"));
 const release = process.argv.includes("--release");
-const identifier = computerUseBundleIdentifier({
+const identifier = devHelperBundleIdentifier({
   baseIdentifier: `${process.env.CLOVY_DEV_APP_IDENTIFIER || config.identifier}.local-transcriber`,
   profile: release ? "release" : "debug",
   worktreeRoot: root,
@@ -139,7 +139,7 @@ for (const file of notices) {
 // build.rs leaves this note for plain cargo runs; it must not ship in the signed
 // helper, built or reused. Removing it breaks a stale seal, which is re-signed below.
 rmSync(path.join(contents, "Resources/PLACEHOLDER.md"), { force: true });
-// As with the Computer use helper, an unspecified identity preserves a valid seal.
+// An unspecified identity preserves a valid seal.
 const signatureValid = identity
   ? signatureSatisfies(bundle, identity)
   : spawnSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {

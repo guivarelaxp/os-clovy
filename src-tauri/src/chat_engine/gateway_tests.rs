@@ -138,7 +138,6 @@ async fn f17_core_catalog_fits_native_name_bound_and_previous_server_stays_exter
     let data = McpData {
         notes: h.repository.pool.clone(),
         profile: binding.data_partition.clone(),
-        memory_enabled: true,
         activity: ActivityAccess::On,
         now: chrono::Utc::now(),
     };

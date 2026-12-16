@@ -1,13 +1,6 @@
-//! Host-owned MCP server registry for the Clovy agent harness.
-//!
-//! This module deliberately keeps server configuration and MCP transport out
-//! of the TypeScript sidecar. SQLite stores only non-secret connection data;
-//! environment values and HTTP headers are held as one opaque bundle in the
-//! operating system keychain. The sidecar receives compiled function-tool
-//! descriptors and invokes an opaque capability id through Rust.
-//!
-//! The module is intentionally not registered from `lib.rs` yet. The runtime
-//! cutover wires its schema bootstrap and `AgentMcpSubsystem` at one boundary.
+//! Managed Linear transport and compatibility with stored MCP configuration.
+//! The legacy OAuth configuration flows are compiled only for the isolated
+//! protocol and credential custody fixtures. The desktop publishes Linear only.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -32,6 +25,7 @@ use tokio::{
     time::timeout,
 };
 use uuid::Uuid;
+#[cfg(test)]
 use zeroize::Zeroize;
 
 #[path = "agent_mcp_error.rs"]
@@ -40,20 +34,27 @@ pub use error::AgentMcpError;
 #[path = "agent_mcp_oauth.rs"]
 mod oauth;
 use oauth::*;
+#[cfg(test)]
 #[path = "agent_mcp_oauth_attempts.rs"]
 mod oauth_attempts;
+#[cfg(test)]
 use oauth_attempts::*;
+#[cfg(test)]
 #[path = "agent_mcp_partition.rs"]
 mod partition;
+#[cfg(test)]
 #[path = "agent_mcp_partition_file.rs"]
 mod partition_file;
 #[path = "agent_mcp_secret.rs"]
 mod secret;
 pub use secret::McpSecretBundle;
+#[cfg(test)]
 #[path = "agent_mcp_oauth_history.rs"]
 mod oauth_history;
+#[cfg(test)]
 #[path = "agent_mcp_volatile_custody.rs"]
 mod volatile_custody;
+#[cfg(test)]
 use oauth_history::*;
 
 #[path = "agent_mcp_diagnostics.rs"]
@@ -78,6 +79,7 @@ fn record_mcp_diagnostic(id: &str, diagnostic: Option<AgentMcpDiagnostic>) {
         }
     }
 }
+#[cfg(test)]
 fn last_mcp_diagnostic(id: &str) -> Option<AgentMcpDiagnostic> {
     MCP_DIAGNOSTICS
         .get_or_init(Default::default)
@@ -110,6 +112,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_mcp_servers_enabled
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 1_048_576;
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+#[cfg(test)]
 const OAUTH_CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MANAGED_LINEAR_SERVER_ID: &str = "builtin:linear";
 pub const MANAGED_LINEAR_SERVER_NAME: &str = "linear";
@@ -134,17 +137,23 @@ struct OAuthLifecycle {
     gate: AsyncMutex<()>,
     admission: Mutex<()>,
     epoch: AtomicU64,
+    #[cfg(test)]
     changed: tokio::sync::Notify,
+    #[cfg(test)]
     operation_id: Mutex<Option<String>>,
+    #[cfg(test)]
     cancelled_operations: Mutex<BTreeSet<String>>,
+    #[cfg(test)]
     completed_operations: Mutex<BTreeSet<String>>,
     unconfirmed_revocation: std::sync::atomic::AtomicBool,
 }
+#[cfg(test)]
 struct OAuthConnectGuard {
     lifecycle: Arc<OAuthLifecycle>,
     epoch: u64,
     operation_id: Option<String>,
 }
+#[cfg(test)]
 impl Drop for OAuthConnectGuard {
     fn drop(&mut self) {
         if let Some(id) = &self.operation_id {
@@ -172,6 +181,7 @@ fn oauth_lifecycle(id: &str) -> Arc<OAuthLifecycle> {
         .expect("OAuth lifecycle lock poisoned");
     entries.entry(id.to_owned()).or_default().clone()
 }
+#[cfg(test)]
 fn invalidate_oauth(lifecycle: &OAuthLifecycle) {
     let _admission = lifecycle
         .admission
@@ -602,16 +612,7 @@ impl McpSecretStore for KeychainMcpSecretStore {
     }
 }
 
-async fn authorize_oauth_server(
-    server: &McpServerDefinition,
-    existing: &McpSecretBundle,
-) -> Result<McpSecretBundle, AgentMcpError> {
-    authorize_oauth_server_with(server, existing, |url| {
-        crate::system_browser::open_in_browser(url).map_err(|_| AgentMcpError::Transport)
-    })
-    .await
-}
-
+#[cfg(test)]
 async fn authorize_oauth_server_with<F: FnOnce(&str) -> Result<(), AgentMcpError>>(
     server: &McpServerDefinition,
     existing: &McpSecretBundle,
@@ -1688,8 +1689,15 @@ impl<S: McpSecretStore> AgentMcpSubsystem<S> {
         sandboxed: bool,
         workspace: Option<&std::path::Path>,
     ) -> Result<Vec<RuntimeToolDescriptorJson>, AgentMcpError> {
-        self.refresh_registry_for_workspace_internal(sandboxed, workspace, Some(app))
-            .await
+        let mut registry = McpToolRegistry::default();
+        if let Some((server, tools)) =
+            discover_managed_linear(app, sandboxed.then_some(workspace).flatten()).await?
+        {
+            registry.register_managed_linear(&server, tools)?;
+        }
+        let descriptors = registry.descriptors();
+        *self.registry.lock().map_err(|_| AgentMcpError::Storage)? = registry;
+        Ok(descriptors)
     }
 
     async fn refresh_registry_for_workspace_internal(
@@ -1883,6 +1891,12 @@ impl<S: McpSecretStore> AgentMcpSubsystem<S> {
         workspace: Option<&std::path::Path>,
         elicitation_answer: Option<&str>,
     ) -> Result<Value, AgentMcpError> {
+        if self
+            .policy_for_tool(runtime_name)?
+            .map_or(true, |policy| policy.server_id != MANAGED_LINEAR_SERVER_ID)
+        {
+            return Err(AgentMcpError::ToolUnavailable);
+        }
         self.invoke_registered(
             runtime_name,
             arguments,
@@ -2898,7 +2912,7 @@ async fn start_stdio_session(
             let mut command = crate::hide_console::tokio_command("/usr/bin/sandbox-exec");
             command
                 .arg("-p")
-                .arg(crate::agent_sessions::skills::sandbox_profile(workspace))
+                .arg(sandbox_profile(workspace))
                 .arg(executable)
                 .args(&server.args);
             command
@@ -3752,6 +3766,7 @@ pub trait NativeConnectorMcp: Send + Sync {
     >;
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMcpServerInput {
@@ -3774,6 +3789,7 @@ pub struct AgentMcpServerInput {
     pub secrets: Option<McpSecretBundle>,
 }
 
+#[cfg(test)]
 impl AgentMcpServerInput {
     fn into_definition(self, existing: Option<&McpServerDefinition>) -> McpServerDefinition {
         McpServerDefinition {
@@ -3799,6 +3815,7 @@ impl AgentMcpServerInput {
     }
 }
 
+#[cfg(test)]
 fn app_error(error: AgentMcpError) -> crate::domain::types::AppError {
     let mut result = crate::domain::types::AppError::new(error.code(), error.to_string());
     if let AgentMcpError::Remote(code) = error {
@@ -3807,6 +3824,7 @@ fn app_error(error: AgentMcpError) -> crate::domain::types::AppError {
     result
 }
 
+#[cfg(test)]
 fn command_mcp_error(
     server: &McpServerDefinition,
     phase: &str,
@@ -3831,6 +3849,7 @@ fn oauth_cleanup_pending(server: &McpServerDefinition) -> bool {
 // The marker is committed BEFORE a credential write. Recovery is idempotent:
 // a crash before put, after put, or after deletion always retains a DB pointer
 // until secure storage confirms the pending entry is absent.
+#[cfg(test)]
 async fn recover_pending_oauth<S: McpSecretStore>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -3842,21 +3861,7 @@ async fn recover_pending_oauth<S: McpSecretStore>(
     Ok(())
 }
 
-async fn command_repository(app: &AppHandle) -> Result<AgentMcpRepository, AgentMcpError> {
-    let repositories = crate::commands::repositories(app)
-        .await
-        .map_err(|_| AgentMcpError::Storage)?;
-    Ok(AgentMcpRepository::new(repositories.pool))
-}
-
-#[tauri::command]
-pub async fn list_agent_mcp_servers(
-    app: AppHandle,
-) -> Result<Vec<McpServerDefinition>, crate::domain::types::AppError> {
-    let repository = command_repository(&app).await.map_err(app_error)?;
-    list_mcp_definitions(&repository, &KeychainMcpSecretStore).await
-}
-
+#[cfg(test)]
 async fn list_mcp_definitions<S: McpSecretStore>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -3902,79 +3907,7 @@ async fn list_mcp_definitions<S: McpSecretStore>(
     Ok(servers)
 }
 
-#[tauri::command]
-pub async fn create_agent_mcp_server(
-    app: AppHandle,
-    input: AgentMcpServerInput,
-) -> Result<McpServerDefinition, crate::domain::types::AppError> {
-    let secrets = input.secrets.clone();
-    if oauth_mode(&input.metadata)
-        && secrets.as_ref().is_some_and(|bundle| {
-            bundle
-                .headers
-                .keys()
-                .any(|name| name.eq_ignore_ascii_case("authorization"))
-        })
-    {
-        return Err(app_error(AgentMcpError::InvalidDefinition(
-            "Authorization headers cannot be used with OAuth.".into(),
-        )));
-    }
-    if secrets
-        .as_ref()
-        .is_some_and(|bundle| !bundle.oauth.is_empty())
-    {
-        return Err(app_error(AgentMcpError::InvalidDefinition(
-            "Use Connect to authorize OAuth with Clovy's client identity.".into(),
-        )));
-    }
-    let mut definition = input.into_definition(None);
-    if let Some(metadata) = definition.metadata.as_object_mut() {
-        for key in [
-            "oauthConnected",
-            "oauthRevision",
-            "oauthGrantRevision",
-            "oauthPendingSecretRef",
-            "oauthRetiredSecretRef",
-            "oauthCleanupPending",
-            "oauthRemoteRevocationFailed",
-            "oauthRotatedRevocationUnconfirmed",
-            "oauthRevocationHistory",
-            "oauthConnectAttempts",
-        ] {
-            metadata.remove(key);
-        }
-        if metadata.get("auth").and_then(Value::as_str) == Some("oauth") {
-            definition.enabled = false;
-        }
-    }
-    let store = KeychainMcpSecretStore;
-    if let Some(bundle) = secrets.as_ref() {
-        if !bundle.env.is_empty() || !bundle.headers.is_empty() || !bundle.oauth.is_empty() {
-            let secret_ref = Uuid::new_v4().to_string();
-            store.put(&secret_ref, bundle).map_err(app_error)?;
-            definition.secret_ref = Some(secret_ref);
-        }
-    }
-    let repository = command_repository(&app).await.map_err(app_error)?;
-    if let Err(error) = repository.create(&definition).await {
-        if let Some(secret_ref) = definition.secret_ref.as_deref() {
-            let _ = store.delete(secret_ref);
-        }
-        return Err(app_error(error));
-    }
-    Ok(definition)
-}
-
-#[tauri::command]
-pub async fn update_agent_mcp_server(
-    app: AppHandle,
-    input: AgentMcpServerInput,
-) -> Result<McpServerDefinition, crate::domain::types::AppError> {
-    let repository = command_repository(&app).await.map_err(app_error)?;
-    update_mcp_definition(&repository, &KeychainMcpSecretStore, input).await
-}
-
+#[cfg(test)]
 async fn update_mcp_definition<S: McpSecretStore>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -4299,21 +4232,7 @@ async fn update_mcp_definition<S: McpSecretStore>(
     Ok(definition)
 }
 
-#[tauri::command]
-pub async fn delete_agent_mcp_server(
-    app: AppHandle,
-    server_id: String,
-) -> Result<OAuthDeleteResult, crate::domain::types::AppError> {
-    let repository = command_repository(&app).await.map_err(app_error)?;
-    let result = delete_mcp_definition(&repository, &KeychainMcpSecretStore, &server_id).await;
-    retire_server_sessions(&server_id).await;
-    result.map_err(|error| {
-        error
-            .diagnostic(&server_id, None, "disconnect")
-            .into_app_error()
-    })
-}
-
+#[cfg(test)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuthDeleteResult {
@@ -4321,6 +4240,7 @@ pub struct OAuthDeleteResult {
     pub remote_revoked: Option<bool>,
 }
 
+#[cfg(test)]
 async fn delete_mcp_definition<S: McpSecretStore>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -4361,15 +4281,7 @@ async fn delete_mcp_definition<S: McpSecretStore>(
     })
 }
 
-#[tauri::command]
-pub async fn test_agent_mcp_server(
-    app: AppHandle,
-    server_id: String,
-) -> Result<Vec<McpDiscoveredTool>, crate::domain::types::AppError> {
-    let repository = command_repository(&app).await.map_err(app_error)?;
-    test_mcp_definition(&repository, &KeychainMcpSecretStore, &server_id).await
-}
-
+#[cfg(test)]
 async fn test_mcp_definition<S: McpSecretStore>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -4451,6 +4363,7 @@ async fn test_mcp_definition<S: McpSecretStore>(
     result
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuthDisconnectResult {
@@ -4460,11 +4373,7 @@ pub struct OAuthDisconnectResult {
     pub local_cleared: bool,
 }
 
-#[tauri::command]
-pub async fn cancel_agent_mcp_oauth(server_id: String, operation_id: Option<String>) {
-    cancel_oauth_operation(server_id, operation_id).await;
-}
-
+#[cfg(test)]
 async fn cancel_oauth_operation(server_id: String, operation_id: Option<String>) {
     let lifecycle = oauth_lifecycle(&server_id);
     // Credential commit is the completion boundary. If it already owns the
@@ -4498,21 +4407,7 @@ async fn cancel_oauth_operation(server_id: String, operation_id: Option<String>)
     invalidate_oauth(&lifecycle);
 }
 
-#[tauri::command]
-pub async fn disconnect_agent_mcp_oauth(
-    app: AppHandle,
-    server_id: String,
-) -> Result<OAuthDisconnectResult, crate::domain::types::AppError> {
-    let repository = command_repository(&app).await.map_err(app_error)?;
-    let result = disconnect_oauth(&repository, &KeychainMcpSecretStore, &server_id).await;
-    retire_server_sessions(&server_id).await;
-    result.map_err(|e| {
-        let diagnostic = e.diagnostic(&server_id, None, "disconnect");
-        record_mcp_diagnostic(&server_id, Some(diagnostic.clone()));
-        diagnostic.into_app_error()
-    })
-}
-
+#[cfg(test)]
 async fn disconnect_oauth<S: McpSecretStore>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -4694,24 +4589,7 @@ async fn disconnect_oauth<S: McpSecretStore>(
     })
 }
 
-#[tauri::command]
-pub async fn connect_agent_mcp_oauth(
-    app: AppHandle,
-    server_id: String,
-    operation_id: Option<String>,
-) -> Result<McpServerDefinition, crate::domain::types::AppError> {
-    let repository = command_repository(&app).await.map_err(app_error)?;
-    connect_oauth_with(
-        &repository,
-        &KeychainMcpSecretStore,
-        &server_id,
-        operation_id.as_deref(),
-        OAUTH_CONNECT_TIMEOUT,
-        |server, bundle| async move { authorize_oauth_server(&server, &bundle).await },
-    )
-    .await
-}
-
+#[cfg(test)]
 async fn wait_oauth_invalidation(lifecycle: &OAuthLifecycle, epoch: u64) {
     loop {
         let changed = lifecycle.changed.notified();
@@ -4724,6 +4602,7 @@ async fn wait_oauth_invalidation(lifecycle: &OAuthLifecycle, epoch: u64) {
     }
 }
 
+#[cfg(test)]
 async fn connect_oauth_with<S, F, A>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -4956,6 +4835,7 @@ where
     result
 }
 
+#[cfg(test)]
 async fn persist_oauth_connection<S: McpSecretStore>(
     repository: &AgentMcpRepository,
     store: &S,
@@ -7425,3 +7305,60 @@ mod connect_custody_tests;
 #[cfg(test)]
 #[path = "agent_mcp_grant_history_tests.rs"]
 mod grant_history_tests;
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sandbox_profile(workspace: &std::path::Path) -> String {
+    let escaped = workspace
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!("(version 1) (allow default) (deny file-write*) (allow file-write* (subpath \"{escaped}\")) (allow file-write* (subpath \"/private/tmp\"))")
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    use super::sandbox_profile;
+    #[test]
+    fn escape_regression_sandbox_profile_preserves_workspace_paths() {
+        for path in [
+            "/tmp/plain",
+            "/tmp/quoted\"name",
+            "/tmp/slash\\\"quote",
+            "/tmp/trailing\\",
+        ] {
+            let profile = sandbox_profile(std::path::Path::new(path));
+            let quoted = serde_json::to_string(path).unwrap();
+            assert!(
+                profile.contains(&format!("(subpath {quoted})")),
+                "{profile}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn escape_regression_sandbox_exec_accepts_quoted_and_trailing_backslash_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["plain", "quoted\"name", "slash\\\"quote", "trailing\\"] {
+            let workspace = directory.path().join(name);
+            std::fs::create_dir(&workspace).unwrap();
+            let output = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &sandbox_profile(&workspace), "/usr/bin/true"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_profile_only_grants_workspace_and_tmp_writes() {
+        let profile = sandbox_profile(std::path::Path::new("/Users/example/Clovy Workspace"));
+        assert!(profile.contains("(deny file-write*)"));
+        assert!(profile.contains("/Users/example/Clovy Workspace"));
+        assert!(!profile.contains("(allow file-write*)"));
+    }
+}

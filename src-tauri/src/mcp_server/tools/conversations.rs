@@ -16,10 +16,6 @@ const NAMES: &[&str] = &[
     "read_conversation_artifact",
 ];
 
-pub(crate) fn is_conversation_read_tool(name: &str) -> bool {
-    NAMES.contains(&name)
-}
-
 impl ToolGroup for ConversationTools {
     fn owns(&self, name: &str) -> bool {
         NAMES.contains(&name)
@@ -39,25 +35,6 @@ impl ToolGroup for ConversationTools {
             json!({"name":name,"description":match *name { "list_conversations"=>"List conversations in the bound data partition.","get_conversation"=>"Read a conversation's metadata.","get_conversation_run"=>"Read a run belonging to a conversation.","list_conversation_messages"=>"Page user and assistant messages, ordered by run and sequence.","search_conversation_messages"=>"Search user and assistant message text in a conversation.","list_conversation_artifacts"=>"List artifacts belonging to a conversation, without exposing paths.",_=>"Read a conversation artifact as bounded UTF-8 text pages; binary files are rejected."},"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":true,"idempotentHint":true,"openWorldHint":false}})
         }).collect()
     }
-    fn catalog<'a>(&'a self, ctx: &'a ToolCtx<'a>) -> BoxFuture<'a, Vec<Value>> {
-        Box::pin(async move {
-            let Some(binding) = ctx.binding else {
-                return vec![];
-            };
-            let mut result = vec![];
-            for descriptor in self.descriptors(ctx) {
-                if let Some(name) = descriptor["name"].as_str() {
-                    if super::routine_tool_allowed(&ctx.data.notes, binding, name)
-                        .await
-                        .unwrap_or(false)
-                    {
-                        result.push(descriptor);
-                    }
-                }
-            }
-            result
-        })
-    }
     fn call<'a>(
         &'a self,
         ctx: &'a ToolCtx<'a>,
@@ -65,15 +42,8 @@ impl ToolGroup for ConversationTools {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, AppError>> {
         Box::pin(async move {
-            let binding = ctx
-                .binding
+            ctx.binding
                 .ok_or_else(|| AppError::new("turn_required", "A bound turn is required."))?;
-            if !super::routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-                return Err(AppError::new(
-                    "routine_tool_not_enabled",
-                    "This tool is not enabled for the routine.",
-                ));
-            }
             dispatch(ctx, name, args).await
         })
     }

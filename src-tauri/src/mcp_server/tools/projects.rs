@@ -32,8 +32,6 @@ impl ToolGroup for ProjectTools {
                 "create_project" | "update_project" => {
                     props["name"]=json!({"type":"string","minLength":1,"maxLength":200});
                     props["description"]=json!({"type":["string","null"],"maxLength":4000});
-                    props["instructions"]=json!({"type":["string","null"],"maxLength":4000});
-                    props["memoryDisabled"]=json!({"type":"boolean"});
                     if *name=="create_project" { props.as_object_mut().unwrap().remove("projectId"); vec!["name"] } else {vec!["projectId"]}
                 },
                 "delete_project" => {props["deleteNotes"]=json!({"type":"boolean"}); vec!["projectId","deleteNotes"]},
@@ -45,8 +43,8 @@ impl ToolGroup for ProjectTools {
                 "list_projects"=>"Page projects in the bound data partition.",
                 "get_project"=>"Read a project and its association counts.",
                 "create_project"=>"Create a project without granting access outside the bound partition.",
-                "update_project"=>"Atomically update project name, description, instructions and memory setting.",
-                "delete_project"=>"Delete a project after previewing affected notes and counts. deleteNotes is explicit; false preserves notes. Removes project memories and associations; conversations are preserved.",
+                "update_project"=>"Atomically update project name and description.",
+                "delete_project"=>"Delete a project after previewing affected notes and counts. deleteNotes is explicit; false preserves notes. Removes project associations and preserves conversations.",
                 "assign_note_project"|"assign_conversation_project"=>"Add a project association, preserving associations with other projects.",
                 _=>"Remove only this project association; preserve the object and its other projects."
             },"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":matches!(*name,"list_projects"|"get_project"),"openWorldHint":false,"destructiveHint":*name=="delete_project"}})
@@ -77,14 +75,8 @@ fn validate(name: &str, args: &Value) -> Result<(), AppError> {
     let allowed: &[&str] = match name {
         "list_projects" => &["limit", "offset"],
         "get_project" => &["projectId"],
-        "create_project" => &["name", "description", "instructions", "memoryDisabled"],
-        "update_project" => &[
-            "projectId",
-            "name",
-            "description",
-            "instructions",
-            "memoryDisabled",
-        ],
+        "create_project" => &["name", "description"],
+        "update_project" => &["projectId", "name", "description"],
         "delete_project" => &["projectId", "deleteNotes"],
         "assign_note_project" | "remove_note_project" => &["projectId", "noteId"],
         "assign_conversation_project" | "remove_conversation_project" => {
@@ -95,7 +87,7 @@ fn validate(name: &str, args: &Value) -> Result<(), AppError> {
     if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
         return Err(invalid("Unexpected argument."));
     }
-    for (key, max) in [("name", 200), ("description", 4000), ("instructions", 4000)] {
+    for (key, max) in [("name", 200), ("description", 4000)] {
         if let Some(value) = obj.get(key) {
             if value.is_null() && key != "name" {
                 continue;
@@ -114,12 +106,8 @@ fn validate(name: &str, args: &Value) -> Result<(), AppError> {
     if name == "update_project" && obj.len() == 1 {
         return Err(invalid("At least one project field is required."));
     }
-    for key in ["deleteNotes", "memoryDisabled"] {
-        if let Some(v) = obj.get(key) {
-            if !v.is_boolean() {
-                return Err(invalid("Project flags must be boolean."));
-            }
-        }
+    if obj.get("deleteNotes").is_some_and(|v| !v.is_boolean()) {
+        return Err(invalid("deleteNotes must be boolean."));
     }
     if name == "delete_project" && !obj.contains_key("deleteNotes") {
         return Err(invalid("deleteNotes must be explicit."));
@@ -137,14 +125,14 @@ fn validate(name: &str, args: &Value) -> Result<(), AppError> {
     Ok(())
 }
 fn project(row: &sqlx_sqlite::SqliteRow) -> Value {
-    json!({"id":row.get::<String,_>("id"),"name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),"instructions":row.get::<Option<String>,_>("instructions"),"memoryDisabled":row.get::<i64,_>("memory_disabled")!=0,"localPath":row.get::<Option<String>,_>("local_path"),"createdAt":row.get::<String,_>("created_at"),"updatedAt":row.get::<String,_>("updated_at")})
+    json!({"id":row.get::<String,_>("id"),"name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),"createdAt":row.get::<String,_>("created_at"),"updatedAt":row.get::<String,_>("updated_at")})
 }
 async fn ensure_project(
     tx: &mut Transaction<'_, Sqlite>,
     profile: &str,
     id: &str,
 ) -> Result<Value, AppError> {
-    let row=query("SELECT id,name,description,instructions,memory_disabled,local_path,created_at,updated_at FROM folders WHERE id=? AND profile=? AND deleted_at IS NULL").bind(id).bind(profile).fetch_optional(&mut **tx).await?.ok_or_else(||AppError::new("folder_not_found","Project was not found."))?;
+    let row=query("SELECT id,name,description,created_at,updated_at FROM folders WHERE id=? AND profile=? AND deleted_at IS NULL").bind(id).bind(profile).fetch_optional(&mut **tx).await?.ok_or_else(||AppError::new("folder_not_found","Project was not found."))?;
     Ok(project(&row))
 }
 async fn note_snapshot(
@@ -189,12 +177,11 @@ pub(super) async fn dispatch(
 ) -> Result<Value, AppError> {
     ctx.revalidate_local(external).await?;
     validate(name, args)?;
-    ensure_routine_allowed(ctx, name).await?;
     let profile = &ctx.data.profile;
     if name == "list_projects" {
         let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(20);
         let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
-        let rows=query("SELECT id,name,description,instructions,memory_disabled,local_path,created_at,updated_at FROM folders WHERE profile=? AND deleted_at IS NULL ORDER BY created_at,id LIMIT ? OFFSET ?").bind(profile).bind(limit+1).bind(offset).fetch_all(&ctx.data.notes).await?;
+        let rows=query("SELECT id,name,description,created_at,updated_at FROM folders WHERE profile=? AND deleted_at IS NULL ORDER BY created_at,id LIMIT ? OFFSET ?").bind(profile).bind(limit+1).bind(offset).fetch_all(&ctx.data.notes).await?;
         return Ok(
             json!({"items":rows.iter().take(limit as usize).map(|row| project_projection(project(row), external.is_some())).collect::<Vec<_>>(),"nextOffset":if rows.len()>limit as usize {Some(offset.saturating_add(limit))}else{None}}),
         );
@@ -216,20 +203,11 @@ pub(super) async fn dispatch(
             let note_count: i64 = sqlx::query_scalar::query_scalar(
                 "SELECT COUNT(*) FROM note_folders nf JOIN notes n ON n.id = nf.note_id WHERE nf.folder_id = ? AND n.profile = ?",
             ).bind(&id).bind(profile).fetch_one(&mut *tx).await?;
-            let memory_count: i64 = sqlx::query_scalar::query_scalar(
-                "SELECT COUNT(*) FROM memories WHERE folder_id = ? AND profile = ?",
-            )
-            .bind(&id)
-            .bind(profile)
-            .fetch_one(&mut *tx)
-            .await?;
             result["noteCount"] = json!(note_count);
-            result["memoryCount"] = json!(memory_count);
         } else {
             for (field, table) in [
                 ("noteCount", "note_folders"),
                 ("conversationCount", "session_folders"),
-                ("memoryCount", "memories"),
             ] {
                 // Table names are host constants, never input.
                 let count: i64 = sqlx::query_scalar::query_scalar(&format!(
@@ -280,7 +258,7 @@ pub(super) async fn dispatch(
                     }
                     .into(),
                     description: if name == "delete_project" {
-                        "Permanently remove this project, its listed note associations and its listed memories. Delete the listed notes and recordings only when deleteNotes is true."
+                        "Permanently remove this project, its listed note associations. Delete the listed notes and recordings only when deleteNotes is true."
                     } else {
                         "Change projects in the selected data partition."
                     }.into(),
@@ -292,7 +270,6 @@ pub(super) async fn dispatch(
         )
         .await?;
     ctx.revalidate_local(external).await?;
-    ensure_routine_allowed(ctx, name).await?;
     let cleanup_paths = recording_data
         .map(crate::app_paths::AppPaths::from_data_dir)
         .transpose()
@@ -320,7 +297,7 @@ pub(super) async fn dispatch(
     }
     if let Some(app) = ctx.app {
         use tauri::Emitter;
-        for kind in ["projects", "notes", "conversations", "memories"] {
+        for kind in ["projects", "notes", "conversations"] {
             let _ = app.emit(
                 "clovy-data-changed",
                 json!({
@@ -346,18 +323,6 @@ pub(super) async fn dispatch(
         value["audioCleanupFailures"] = json!(cleanup_failures);
     }
     Ok(project_projection(value, external.is_some()))
-}
-
-async fn ensure_routine_allowed(ctx: &ToolCtx<'_>, name: &str) -> Result<(), AppError> {
-    if let Some(binding) = ctx.binding {
-        if !super::routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-            return Err(AppError::new(
-                "routine_tool_not_enabled",
-                "This tool is not enabled for the routine.",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn project_projection(mut value: Value, external: bool) -> Value {
@@ -394,8 +359,7 @@ async fn external_target(
     }
     if name == "delete_project" {
         let notes = query("SELECT n.id,n.title,n.revision,n.updated_at FROM notes n JOIN note_folders nf ON nf.note_id=n.id WHERE nf.folder_id=? AND n.profile=? ORDER BY n.id LIMIT 101").bind(id).bind(profile).fetch_all(&mut **tx).await?;
-        let memories = query("SELECT id,content,updated_at FROM memories WHERE folder_id=? AND profile=? ORDER BY id LIMIT 101").bind(id).bind(profile).fetch_all(&mut **tx).await?;
-        if notes.len() > 100 || memories.len() > 100 {
+        if notes.len() > 100 {
             return Err(AppError::new(
                 "mcp_external_preview_too_large",
                 "Clovy could not preview the entire project deletion for approval.",
@@ -412,7 +376,6 @@ async fn external_target(
             approved_notes.push(preview);
         }
         target["notes"] = json!(approved_notes);
-        target["memories"] = json!(memories.iter().map(|row| json!({"id":row.get::<String,_>("id"),"content":row.get::<String,_>("content"),"updatedAt":row.get::<String,_>("updated_at")})).collect::<Vec<_>>());
     }
     Ok(Some(target))
 }
@@ -469,16 +432,16 @@ async fn apply(
     let mut files = Vec::new();
     match name {
         "create_project" => {
-            query("INSERT INTO folders (id,profile,name,description,instructions,memory_disabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(id).bind(profile).bind(args["name"].as_str().unwrap().trim()).bind(args.get("description").and_then(Value::as_str).map(str::trim)).bind(args.get("instructions").and_then(Value::as_str).map(str::trim)).bind(args.get("memoryDisabled").and_then(Value::as_bool).unwrap_or(false)).bind(&now).bind(&now).execute(&mut *tx).await?;
+            query("INSERT INTO folders (id,profile,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(id).bind(profile).bind(args["name"].as_str().unwrap().trim()).bind(args.get("description").and_then(Value::as_str).map(str::trim)).bind(&now).bind(&now).execute(&mut *tx).await?;
         }
         "update_project" => {
             let mut merged = old.unwrap();
-            for key in ["name", "description", "instructions", "memoryDisabled"] {
+            for key in ["name", "description"] {
                 if let Some(value) = args.get(key) {
                     merged[key] = value.clone();
                 }
             }
-            query("UPDATE folders SET name=?,description=?,instructions=?,memory_disabled=?,updated_at=? WHERE id=? AND profile=? AND deleted_at IS NULL").bind(merged["name"].as_str().unwrap().trim()).bind(merged["description"].as_str().map(str::trim)).bind(merged["instructions"].as_str().map(str::trim)).bind(merged["memoryDisabled"].as_bool().unwrap_or(false)).bind(&now).bind(id).bind(profile).execute(&mut *tx).await?;
+            query("UPDATE folders SET name=?,description=?,updated_at=? WHERE id=? AND profile=? AND deleted_at IS NULL").bind(merged["name"].as_str().unwrap().trim()).bind(merged["description"].as_str().map(str::trim)).bind(&now).bind(id).bind(profile).execute(&mut *tx).await?;
         }
         "delete_project" => {
             let notes = note_snapshot(&mut tx, profile, id).await?;
@@ -509,24 +472,12 @@ async fn apply(
                 // cross-partition links outside this external approval.
                 query("DELETE FROM note_folders WHERE folder_id=? AND note_id IN (SELECT id FROM notes WHERE profile=?)")
                     .bind(id).bind(profile).execute(&mut *tx).await?;
-                query("INSERT OR REPLACE INTO memory_tombstones (id,deleted_at) SELECT id,? FROM memories WHERE folder_id=? AND profile=?")
-                    .bind(&now).bind(id).bind(profile).execute(&mut *tx).await?;
-                query("DELETE FROM memories WHERE folder_id=? AND profile=?")
-                    .bind(id)
-                    .bind(profile)
-                    .execute(&mut *tx)
-                    .await?;
             } else {
                 query("DELETE FROM note_folders WHERE folder_id=?")
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
                 query("DELETE FROM session_folders WHERE folder_id=?")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                query("INSERT OR REPLACE INTO memory_tombstones (id,deleted_at) SELECT id,? FROM memories WHERE folder_id=?").bind(&now).bind(id).execute(&mut *tx).await?;
-                query("DELETE FROM memories WHERE folder_id=?")
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;

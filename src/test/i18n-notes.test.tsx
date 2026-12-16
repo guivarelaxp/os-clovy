@@ -7,13 +7,6 @@ import { ProjectSettingsDialog } from "../components/folders/ProjectSettingsDial
 import { applyInterfaceLocale } from "../i18n/locale";
 import type { FolderDto, NoteListItemDto } from "../lib/tauri";
 
-vi.mock("../lib/tauri", () => ({
-  listMemories: vi.fn().mockResolvedValue([{ id: "m1" }, { id: "m2" }]),
-  memorySettings: vi.fn().mockResolvedValue({ enabled: true }),
-  setFolderInstructions: vi.fn(),
-  setFolderMemoryDisabled: vi.fn(),
-}));
-
 function note(id: string, title: string): NoteListItemDto {
   return {
     id,
@@ -90,21 +83,18 @@ describe("notes i18n (pt-BR)", () => {
     );
   });
 
-  it("translates project settings with an interpolated memory count", async () => {
+  it("translates project settings without legacy fields", () => {
     render(
       <ProjectSettingsDialog
         open
         folder={folder}
         onClose={vi.fn()}
         onSaveDetails={vi.fn()}
-        onFolderUpdated={vi.fn()}
-        onManageMemory={vi.fn()}
         onRequestDelete={vi.fn()}
       />,
     );
     expect(screen.getByText("Configurações do projeto")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Excluir projeto" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Instruções do projeto")).toBeInTheDocument();
-    expect(await screen.findByText("2 memórias salvas")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Instruções do projeto")).toBeNull();
   });
 });

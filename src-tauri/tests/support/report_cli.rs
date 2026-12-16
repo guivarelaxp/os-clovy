@@ -130,7 +130,6 @@ async fn report_cli_real_pages_match_today_and_respect_filters() {
     let host = Arc::new(McpData {
         notes,
         profile: "default".into(),
-        memory_enabled: true,
         activity: ActivityAccess::Open { store, settings },
         now: at(9, 8),
     });
@@ -150,8 +149,7 @@ async fn report_cli_real_pages_match_today_and_respect_filters() {
             let channel::Connection::External(peer) = connection else {
                 panic!("external client required")
             };
-            protocol::handle_external(&ToolCtx::unbound(&h), &peer, &auth, None, None, &message)
-                .await
+            protocol::handle_external(&ToolCtx::unbound(&h), &peer, &auth, None, &message).await
         })
     });
     let listener = channel::Listener::start(&dir, service).await.unwrap();

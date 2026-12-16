@@ -2,8 +2,7 @@
  * Launch-at-login state, backed by tauri-plugin-autostart (a LaunchAgent on
  * macOS, registry entry on Windows).
  *
- * Clovy is a background assistant: dictation hotkeys, meeting detection, and
- * scheduled routines only work while the app is running, so a fresh install
+ * Clovy is a background assistant: dictation hotkeys and meeting detection only work while the app is running, so a fresh install
  * enables launch at login once during onboarding completion. The OS login
  * item itself stays the single source of truth; the one-shot marker below
  * only records that the default was applied, so a user who later turns the

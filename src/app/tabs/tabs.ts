@@ -2,7 +2,7 @@ import type { SidebarView } from "../../components/sidebar/Sidebar";
 
 // A navigation snapshot: everything needed to re-render a view exactly as the
 // user left it. Each open tab owns one of these. Fields are gated by `view`
-// (a note id is meaningless on the Routines view), which keeps `navEquals`
+// (a note id is meaningless on the Today view), which keeps `navEquals`
 // stable — only the fields that matter for a view participate in equality.
 export type TabNav = {
   view: SidebarView;
@@ -19,17 +19,22 @@ export type Tab = {
   nav: TabNav;
 };
 
-type LegacyChatView = "home" | "agent" | "agent-sessions";
+type LegacyView = "home" | "agent" | "agent-sessions" | "routines";
 type LegacyChatTabNav = {
-  [View in LegacyChatView]: { view: View; agentSessionId?: string };
-}[LegacyChatView];
+  [View in LegacyView]: { view: View; agentSessionId?: string };
+}[LegacyView];
 
 export function defaultNav(): TabNav {
   return { view: "today" };
 }
 
 export function normalizeTabNav(nav: TabNav | LegacyChatTabNav): TabNav {
-  if (nav.view === "home" || nav.view === "agent" || nav.view === "agent-sessions") {
+  if (
+    nav.view === "home" ||
+    nav.view === "agent" ||
+    nav.view === "agent-sessions" ||
+    nav.view === "routines"
+  ) {
     return defaultNav();
   }
   return nav;

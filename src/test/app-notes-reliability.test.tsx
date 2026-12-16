@@ -70,7 +70,6 @@ const mocks = vi.hoisted(() => ({
   agentOpenReady: vi.fn().mockResolvedValue(null),
   playRecordingSound: vi.fn(),
   preloadRecordingSounds: vi.fn(),
-  preloadAgentSounds: vi.fn(),
   toast: Object.assign(vi.fn(), {
     dismiss: vi.fn(),
     error: vi.fn(),
@@ -91,10 +90,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("../lib/recording-sounds", () => ({
   playRecordingSound: mocks.playRecordingSound,
   preloadRecordingSounds: mocks.preloadRecordingSounds,
-}));
-
-vi.mock("../lib/agent-sounds", () => ({
-  preloadAgentSounds: mocks.preloadAgentSounds,
 }));
 
 vi.mock("../components/ui/Toaster", () => ({
@@ -119,9 +114,6 @@ vi.mock("../lib/tauri", () => ({
       systemAudio: true,
     },
   }),
-  computerUseBeginRun: vi.fn().mockResolvedValue(undefined),
-  computerUseEndRun: vi.fn().mockResolvedValue(undefined),
-  computerUseStop: vi.fn().mockResolvedValue(undefined),
   LIVE_TRANSCRIPT_EVENT: "live-transcript-event",
   RECORDING_TELEMETRY_EVENT: "recording-telemetry",
   NOTE_PROCESSING_PROGRESS_EVENT: "note-processing-progress",

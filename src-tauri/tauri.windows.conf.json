@@ -4,11 +4,8 @@
     "publisher": "guilhermexp",
     "targets": ["nsis"],
     "resources": {
-      "../resources/agent-browser": "native/agent-browser",
-      "resources/agent-skills": "native/agent-skills",
       "native/bin/clovy-dictation-helper.exe": "native/bin/clovy-dictation-helper.exe",
-      "../.tauri-helper/mcp-windows": "native/bin",
-      "../.tauri-helper/computer-use": "native/bin/computer-use"
+      "../.tauri-helper/mcp-windows": "native/bin"
     },
     "windows": {
       "digestAlgorithm": "sha256",

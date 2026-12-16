@@ -60,7 +60,6 @@ import type {
   DictationShortcutModifiers,
   DictationShortcutSetting,
   BuiltinProvider,
-  FolderDto,
   ProviderModelDto,
   ProviderModelMode,
   ProviderModelSettingsDto,
@@ -79,7 +78,6 @@ import { SegmentedControl } from "../ui/SegmentedControl";
 import { InlineNotice } from "../ui/InlineNotice";
 import { Switch } from "../ui/Switch";
 import { HoverTip } from "../ui/HoverTip";
-import { toast } from "../ui/Toaster";
 import { APP_COMMIT_HASH, APP_VERSION } from "../../app/build-info";
 import { getStoredTheme, setStoredTheme, type ThemePreference } from "../../lib/theme";
 import { BRAND_PRESETS, getStoredBrand, setStoredBrand, type BrandId } from "../../lib/brand";
@@ -109,18 +107,9 @@ import {
   ModelPickerPopover,
   type ModelPickerFlyout,
 } from "./ModelPickerPopover";
-import {
-  INITIAL_EXPERIMENTAL_UNLOCK_CLICK_STATE,
-  registerExperimentalUnlockClick,
-  setExperimentalFlags,
-  useExperimentalFlags,
-} from "../../lib/experimental-flags";
-import { SkillsSettingsSection } from "./SkillsSettingsSection";
 import { McpServerSection } from "./McpServerSection";
-import { AgentMcpServersSection } from "./AgentMcpServersSection";
 import { ConnectorsSection } from "./ConnectorsSection";
 import { DictionarySettingsSection } from "./DictionarySettingsSection";
-import { MemorySettingsSection } from "./MemorySettingsSection";
 import { MicTestControl, type MicTestState } from "./MicTestControl";
 import {
   DictationCleanupRow,
@@ -136,12 +125,6 @@ import {
   type SettingsTab,
 } from "./settings-config";
 import { DEFAULT_DATA_PARTITION, useCurrentDataPartitionName } from "../../lib/data-partition";
-import {
-  AGENT_SOUNDS_CHANGED_EVENT,
-  getAgentSoundsEnabled,
-  setAgentSoundsEnabled,
-  type AgentSoundsChangedDetail,
-} from "../../lib/agent-sound-settings";
 function themeOptions(t: TFunction): readonly {
   value: ThemePreference;
   label: ReactNode;
@@ -332,11 +315,6 @@ export function SettingsPageHeader({
 }
 
 type AppSettingsProps = {
-  folders?: FolderDto[];
-  /** When Memory is opened from a project, the manager pre-filters to it. */
-  memoryFolderFilter?: string;
-  /** Drill from a memory's project tag into that project. */
-  onOpenProject?: (folderId: string) => void;
   sourceMode: RecordingSourceMode;
   sourceReadiness?: RecordingSourceReadinessDto;
   checkingSourceReadiness: boolean;
@@ -352,11 +330,6 @@ type AppSettingsProps = {
   // own nav — the standalone path exercised by app-settings tests.
   activeTab?: SettingsTab;
   onTabChange?: (tab: SettingsTab) => void;
-  // Reports when a drill-in detail (skill detail) is open so the host can hand
-  // this view the scroll container, notes-style: the shell sets
-  // data-note-detail-scroller on .main-panel-body and the detail owns its own
-  // scroll region under a pinned breadcrumb bar.
-  onDetailPinnedChange?: (pinned: boolean) => void;
   activitySupported?: boolean;
   // Runs the updater's manual check. Absent in a development build, which
   // never checks, so the Updates section does not render.
@@ -365,9 +338,6 @@ type AppSettingsProps = {
 };
 
 export function AppSettings({
-  folders = [],
-  memoryFolderFilter,
-  onOpenProject,
   sourceMode,
   sourceReadiness,
   checkingSourceReadiness,
@@ -379,7 +349,6 @@ export function AppSettings({
   onEnableSystemAudio,
   activeTab: controlledTab,
   onTabChange,
-  onDetailPinnedChange,
   onCheckForUpdates,
   checkingForUpdates = false,
   activitySupported: activitySupportedProp,
@@ -430,13 +399,6 @@ export function AppSettings({
   const [theme, setTheme] = useState<ThemePreference>(() => getStoredTheme());
   const [brand, setBrand] = useState<BrandId>(() => getStoredBrand());
   const fontScale = useFontScaleId();
-  const experimentalFlags = useExperimentalFlags();
-  const experimentalUnlockClicksRef = useRef({
-    ...INITIAL_EXPERIMENTAL_UNLOCK_CLICK_STATE,
-  });
-  const experimentalUnlockingRef = useRef(false);
-  const [experimentalOperation, setExperimentalOperation] = useState<"flags">();
-  const [experimentalError, setExperimentalError] = useState<string>();
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelPickerFlyout, setModelPickerFlyout] = useState<ModelPickerFlyout>(null);
   const [modelSearch, setModelSearch] = useState("");
@@ -476,15 +438,6 @@ export function AppSettings({
   const [micTestPlaying, setMicTestPlaying] = useState(false);
   const controlled = controlledTab !== undefined && onTabChange !== undefined;
   const activeTab = controlled ? normalizeSettingsTab(controlledTab) : internalTab;
-  // The skill opened from Installed skills. While set (and the skills tab is
-  // active) the whole settings page swaps for the notes-style detail shell:
-  // pinned breadcrumb bar on top, its own scroll region beneath.
-  const detailPinned = false;
-  useEffect(() => {
-    onDetailPinnedChange?.(detailPinned);
-  }, [detailPinned, onDetailPinnedChange]);
-  // Never leave the host thinking a detail scroller is active after unmount.
-  useEffect(() => () => onDetailPinnedChange?.(false), [onDetailPinnedChange]);
   const [internalActivitySupported, setInternalActivitySupported] = useState(
     () => isMacLikePlatform() || isWindowsPlatform(),
   );
@@ -1351,46 +1304,6 @@ export function AppSettings({
     return selectPopoverStyle(languagePopoverPlacement, selectedLanguageIndex);
   }
 
-  function handleReleaseVersionClick() {
-    if (
-      !experimentalFlags.loaded ||
-      experimentalFlags.unlocked ||
-      experimentalUnlockingRef.current
-    ) {
-      return;
-    }
-    const next = registerExperimentalUnlockClick(experimentalUnlockClicksRef.current, Date.now());
-    experimentalUnlockClicksRef.current = next.state;
-    if (!next.unlocked) return;
-
-    experimentalUnlockingRef.current = true;
-    setExperimentalError(undefined);
-    void setExperimentalFlags({
-      unlocked: true,
-      browser_use: experimentalFlags.browser_use,
-    })
-      .then(() => toast(translate("settings.experiments.unlocked")))
-      .catch((error) => setExperimentalError(messageFromError(error)))
-      .finally(() => {
-        experimentalUnlockingRef.current = false;
-      });
-  }
-
-  async function updateExperimentalFlags(update: { unlocked?: boolean; browser_use?: boolean }) {
-    setExperimentalOperation("flags");
-    setExperimentalError(undefined);
-    try {
-      await setExperimentalFlags({
-        unlocked: update.unlocked ?? experimentalFlags.unlocked,
-        browser_use: update.browser_use ?? experimentalFlags.browser_use,
-      });
-    } catch (error) {
-      setExperimentalError(messageFromError(error));
-    } finally {
-      setExperimentalOperation(undefined);
-    }
-  }
-
   return (
     <div className="settings-page" data-controlled={controlled || undefined}>
       {controlled ? null : (
@@ -1441,8 +1354,6 @@ export function AppSettings({
             />
 
             <StartupSettingsSection />
-
-            <RoutineSoundsSettingsSection />
 
             {onCheckForUpdates ? (
               <UpdatesSettingsSection onCheck={onCheckForUpdates} checking={checkingForUpdates} />
@@ -2068,21 +1979,7 @@ export function AppSettings({
           </>
         ) : null}
 
-        {activeTab === "memory" ? (
-          <MemorySettingsSection
-            folders={folders}
-            initialFolderFilter={memoryFolderFilter}
-            onOpenProject={onOpenProject}
-          />
-        ) : null}
-
-        {activeTab === "connectors" ? (
-          <>
-            <ConnectorsSection />
-            <AgentMcpServersSection />
-            <SkillsSettingsSection />
-          </>
-        ) : null}
+        {activeTab === "connectors" ? <ConnectorsSection /> : null}
 
         {activeTab === "about" ? (
           <section className="settings-group" aria-labelledby="about-heading">
@@ -2100,13 +1997,7 @@ export function AppSettings({
                     </h3>
                   </div>
                   <div className="settings-row-control">
-                    <button
-                      type="button"
-                      className="settings-meta-value settings-meta-unlock-trigger"
-                      onClick={handleReleaseVersionClick}
-                    >
-                      {APP_VERSION}
-                    </button>
+                    <span className="settings-meta-value">{APP_VERSION}</span>
                   </div>
                 </div>
 
@@ -2147,55 +2038,6 @@ export function AppSettings({
                 ) : null}
               </div>
             </div>
-
-            {experimentalFlags.unlocked ? (
-              <div className="settings-card experiments-card">
-                <div className="settings-rows">
-                  <div className="settings-row">
-                    <div className="settings-row-info">
-                      <h3 className="settings-row-title">{t("settings.experiments.title")}</h3>
-                      <p className="settings-row-description">
-                        {t("settings.experiments.description")}
-                      </p>
-                    </div>
-                    <div className="settings-row-control">
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        disabled={experimentalOperation !== undefined}
-                        onClick={() => void updateExperimentalFlags({ unlocked: false })}
-                      >
-                        {t("settings.experiments.hide")}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="settings-row">
-                    <div className="settings-row-info">
-                      <h3 className="settings-row-title">{t("settings.experiments.browserUse")}</h3>
-                      <p className="settings-row-description">
-                        {t("settings.experiments.browserUseDescription")}
-                      </p>
-                    </div>
-                    <div className="settings-row-control">
-                      <Switch
-                        checked={experimentalFlags.browser_use}
-                        disabled={experimentalOperation !== undefined}
-                        aria-label={t("settings.experiments.browserUseAria")}
-                        onCheckedChange={(browser_use) =>
-                          void updateExperimentalFlags({ browser_use })
-                        }
-                      />
-                    </div>
-                  </div>
-                </div>
-                {experimentalError ? (
-                  <p className="settings-row-error" role="alert">
-                    {experimentalError}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
           </section>
         ) : null}
       </div>
@@ -2239,43 +2081,6 @@ function UpdatesSettingsSection({ onCheck, checking }: { onCheck: () => void; ch
               >
                 {checking ? t("settings.updates.checking") : t("settings.updates.check")}
               </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function RoutineSoundsSettingsSection() {
-  const t = useT();
-  const [soundsEnabled, setSoundsEnabledState] = useState(getAgentSoundsEnabled);
-  useEffect(() => {
-    const handleSounds = (event: Event) => {
-      const detail = (event as CustomEvent<AgentSoundsChangedDetail>).detail;
-      if (detail) setSoundsEnabledState(detail.enabled);
-    };
-    window.addEventListener(AGENT_SOUNDS_CHANGED_EVENT, handleSounds);
-    return () => window.removeEventListener(AGENT_SOUNDS_CHANGED_EVENT, handleSounds);
-  }, []);
-
-  return (
-    <section className="settings-group" aria-labelledby="routine-sounds-heading">
-      <div className="settings-card">
-        <div className="settings-rows">
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <h3 id="routine-sounds-heading" className="settings-row-title">
-                {t("settings.routineSounds.title")}
-              </h3>
-              <p className="settings-row-description">{t("settings.routineSounds.description")}</p>
-            </div>
-            <div className="settings-row-control">
-              <Switch
-                checked={soundsEnabled}
-                onCheckedChange={setAgentSoundsEnabled}
-                aria-label={t("settings.routineSounds.aria")}
-              />
             </div>
           </div>
         </div>

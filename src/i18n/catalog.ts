@@ -6,7 +6,6 @@
 import type { Message } from "./define";
 import type { InterfaceLocale } from "./locale";
 import activity from "./messages/activity";
-import agent from "./messages/agent";
 import app from "./messages/app";
 import codingAgents from "./messages/codingAgents";
 import common from "./messages/common";
@@ -17,14 +16,12 @@ import mcpServer from "./messages/mcpServer";
 import notes from "./messages/notes";
 import onboarding from "./messages/onboarding";
 import recorder from "./messages/recorder";
-import routines from "./messages/routines";
 import settings from "./messages/settings";
 import settingsPanels from "./messages/settingsPanels";
 import shell from "./messages/shell";
 
 export const namespaces = {
   activity,
-  agent,
   app,
   codingAgents,
   common,
@@ -35,7 +32,6 @@ export const namespaces = {
   notes,
   onboarding,
   recorder,
-  routines,
   settings,
   settingsPanels,
   shell,

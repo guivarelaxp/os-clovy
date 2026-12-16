@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+#[cfg(test)]
 use zeroize::Zeroize;
 
 pub(super) fn oauth_mode(metadata: &serde_json::Value) -> bool {
@@ -9,6 +10,7 @@ pub(super) fn oauth_mode(metadata: &serde_json::Value) -> bool {
             == Some("oauth")
 }
 
+#[cfg(test)]
 pub(super) fn remove_authorization(headers: &mut BTreeMap<String, String>) {
     headers.retain(|name, value| {
         if name.eq_ignore_ascii_case("authorization") {

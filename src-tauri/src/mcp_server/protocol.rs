@@ -20,9 +20,9 @@ pub const CONTEXT_URI: &str = "clovy://context";
 pub const GUIDE_URI: &str = "clovy://guide";
 const RESOURCE_NOT_FOUND: i64 = -32002;
 
-const INSTRUCTIONS: &str = "Read-only access to the user's Clovy notes, dictations, and memories (from the data set open in Clovy) and, when activity capture is on, their activity timeline, day summaries, and coding-agent work on this computer. Read clovy://context for the current date, time, and time zone before resolving words like \"today\"; clovy://guide explains which tool answers which question.";
-const EXTERNAL_INSTRUCTIONS: &str = "Read the user's Clovy notes, dictations, memories, and available Activity. Use only the tools listed for this connection. Protected changes require a one-time decision in Clovy's MCP settings, using the active data partition at the start of the request. Read clovy://context for dates and clovy://guide for tool details.";
-const BOUND_INSTRUCTIONS: &str = "Clovy tools for this host-bound CLI turn. Notes, conversations, projects, dictations and memories use the conversation's data partition even if the app view changes. Activity belongs to the installation. Read clovy://context for dates and host context and clovy://guide for operations, pagination, effects and costs. Use only the tools actually listed for this turn. Mutations use the host's approval broker and revalidate authority after waits; tool configuration never grants extra access. Status and reading a skill do not activate permissions or execute instructions.";
+const INSTRUCTIONS: &str = "Read-only access to the user's Clovy notes and dictations (from the data set open in Clovy) and, when activity capture is on, their activity timeline, day summaries, and coding-agent work on this computer. Read clovy://context for the current date, time, and time zone before resolving words like \"today\"; clovy://guide explains which tool answers which question.";
+const EXTERNAL_INSTRUCTIONS: &str = "Read the user's Clovy notes, dictations, and available Activity. Use only the tools listed for this connection. Protected changes require a one-time decision in Clovy's MCP settings, using the active data partition at the start of the request. Read clovy://context for dates and clovy://guide for tool details.";
+const BOUND_INSTRUCTIONS: &str = "Clovy tools for this host-bound CLI turn. Notes, conversations, projects, and dictations use the conversation's data partition even if the app view changes. Activity belongs to the installation. Read clovy://context for dates and host context and clovy://guide for operations, pagination, effects and costs. Use only the tools actually listed for this turn. Mutations use the host's approval broker and revalidate authority after waits; tool configuration never grants extra access.";
 
 /// `tools/call` for one of the activity tools: the app opens the activity
 /// store only for these.
@@ -92,7 +92,6 @@ pub async fn handle_external(
     ctx: &ToolCtx<'_>,
     connection: &ExternalConnection,
     broker: &ExternalApprovalBroker,
-    memory_settings: Option<&Path>,
     recording_data: Option<&Path>,
     message: &Value,
 ) -> Option<Value> {
@@ -103,13 +102,13 @@ pub async fn handle_external(
         app: ctx.app,
         ..ToolCtx::unbound(ctx.data)
     };
-    handle_with_access(&ctx, message, Some((&scope, memory_settings))).await
+    handle_with_access(&ctx, message, Some(&scope)).await
 }
 
 async fn handle_with_access(
     ctx: &ToolCtx<'_>,
     message: &Value,
-    external: Option<(&ExternalCall<'_>, Option<&Path>)>,
+    external: Option<&ExternalCall<'_>>,
 ) -> Option<Value> {
     let (id, method) = match classify(message) {
         Incoming::Request { id, method } => (id, method),
@@ -133,8 +132,8 @@ async fn handle_with_access(
         "ping" => Ok(json!({})),
         "tools/list" => {
             let mut descriptors = match external {
-                Some((scope, settings)) if scope.check_read_scope().is_ok() => {
-                    tools::external_descriptors(ctx, scope, settings).await
+                Some(scope) if scope.check_read_scope().is_ok() => {
+                    tools::external_descriptors(ctx, scope).await
                 }
                 _ => tools::descriptors(ctx).await,
             };
@@ -147,7 +146,7 @@ async fn handle_with_access(
             }
         }
         "tools/call" => {
-            let owner = external.map(|(scope, _)| {
+            let owner = external.map(|scope| {
                 let (id, generation, _) = scope.ownership();
                 (id, generation)
             });
@@ -175,7 +174,7 @@ async fn handle_with_access(
 async fn call_tool(
     ctx: &ToolCtx<'_>,
     params: &Value,
-    external: Option<(&ExternalCall<'_>, Option<&Path>)>,
+    external: Option<&ExternalCall<'_>>,
 ) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
@@ -199,9 +198,7 @@ async fn call_tool(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let result = match external {
-        Some((scope, settings)) => {
-            Box::pin(tools::call_external(ctx, scope, settings, name, &arguments)).await
-        }
+        Some(scope) => Box::pin(tools::call_external(ctx, scope, name, &arguments)).await,
         None => Box::pin(tools::call(ctx, name, &arguments)).await,
     };
     Ok(match result {
@@ -350,7 +347,7 @@ pub(crate) fn local_time_zone_name() -> Option<String> {
 
 const GUIDE: &str = r#"# Clovy MCP guide
 
-Clovy records meetings and dictations, turns them into notes, keeps memories, and (when activity capture is on) a text-only timeline, day summaries, and coding-agent work. External clients receive the read tools in this section, from the data partition active in Clovy. On the local relay, they can also use applicable tools from the authenticated connection’s catalog. Some tools require a host-owned turn or workspace and are unavailable. Protected changes require a one-time decision in Clovy’s MCP settings. Bound chat turns read their conversation's host-owned data partition. Activity belongs to the installation, whichever data set is open.
+Clovy records meetings and dictations, turns them into notes, and (when activity capture is on) a text-only timeline, day summaries, and coding-agent work. External clients receive the read tools in this section, from the data partition active in Clovy. On the local relay, they can also use applicable tools from the authenticated connection’s catalog. Some tools require a host-owned turn or workspace and are unavailable. Protected changes require a one-time decision in Clovy’s MCP settings. Bound chat turns read their conversation's host-owned data partition. Activity belongs to the installation, whichever data set is open.
 
 ## Which tool
 
@@ -359,7 +356,6 @@ Clovy records meetings and dictations, turns them into notes, keeps memories, an
 | "What did we decide about X in the meeting?" | `search_notes` with `query`, then `get_note` with the id |
 | "Show me the notes of that call" | `get_note` (long transcripts come in pages: `nextTranscriptOffset`) |
 | "What did I dictate yesterday?" | `list_dictations` (see retentionDays and availableFrom; `query` filters) |
-| "What do you know about me / this project?" | `list_memories` (`projectId` for a project) |
 | "What did I do this morning?" | `get_activity_timeline` with `from`/`to` |
 | "How much did I focus today?" | `get_activity_stats` |
 | "Which apps did I use most this week?" | `list_app_usage` |
@@ -388,14 +384,13 @@ The catalog is authoritative for this connection. Routine toolsets restrict disc
 - Notes: list_notes/create_note/update_note/delete_note. Read get_note.revision before update_note and supply expectedRevision; note_conflict requires rereading, never blind retry. list_note_transcripts includes all sessions and legacy records, with replaced aggregates omitted by identity, not text. Continue both nextOffset and nextTextOffset. search_notes returns a matching transcript ID and snippet.
 - Conversations: list_conversations/get_conversation; list_conversation_messages/search_conversation_messages page human/assistant messages in total run/sequence/ID order, excluding tool payloads. Continue nextCursor and nextTextOffset for long messages. list_conversation_artifacts/read_conversation_artifact require conversationId plus artifactId; UTF-8 pages count bytes and binary content is an explicit error. get_conversation_run/cancel_conversation_run target an exact conversation/run pair. A turn cannot cancel itself or delete its conversation. Creating/managing conversations does not start another model turn.
 - Projects: list_projects/get_project/create_project/update_project/delete_project and assign/remove note/conversation project operations. Associations are plural. update_project applies the compound change atomically. delete_project requires explicit deleteNotes and previews affected data; a changed preview needs another approval.
-- Routines: CRUD/pause/resume plus run_routine/list_routine_runs. Timing includes an IANA timezone, resolved CLI model and enabledToolsets. Running can return started, busy or blocked; only started means a run was actually admitted. History is paginated. Configuration never creates connector, browser or execution grants. Running a routine can invoke the configured CLI/provider and incur its normal usage.
-- Memory: save_memory/update_memory/forget_memory/search_memories/list_memories. Updates preserve identity, source, creation and scope. Disabled or deleted projects are filtered before paging. Changing scope is not supported.
 - Activity: get_activity_settings/update_activity_settings/pause_activity/resume_activity/generate_day_summary. Settings work while capture is off and cannot alter internal MCP/default fields. Generation requires local day (YYYY-MM-DD), may call the configured activity provider and preserves provider, empty-data, database and pending-hour errors. These settings belong to the installation. No manual category editing or database rebuild is offered.
 - Dictation: list/get/delete_dictation and start_dictation/get_dictation_status/stop_dictation/cancel_dictation. Start pins a take, destination composer and window; status confirms actual helper state. Stop delivers to that same destination; cancel discards. No arbitrary target app or helper command passthrough is accepted. Audio may use the user's configured transcription provider; cleanup may incur OpenRouter usage.
 - Recorder: start_recording/recording_status/stop_recording/pause_recording/resume_recording/recover_recording/retry_note_processing/list_recording_artifacts. IDs, source mode and duration refer to the actual session. Recovery is explicitly validate or discard. Finalizing/retrying can use configured transcription and note providers; listing metadata does not grant paths. Recording controls use the real main-window bridge and may need native permissions.
-- Skills: list_skills/load_skill describe active skills; list_skill_settings/read_skill also inspect disabled settings for administration. update_skill/enable_skill/disable_skill use approval. Only managed skills are editable; global roots are read-only. Reading presence or content does not execute instructions. Hidden entries and objective editor backups are excluded; legitimate foo-backup names remain valid.
 
-Reads above are local and do not activate capture, login, permissions or a feature. Native mutations and browser input use the approval broker's effective policy; clarification always requires an answer. Browser ownership, network and target guards also apply. Status is not authorization. Inspect error codes and delivery state; never resend an effect whose delivery is uncertain.
+get_obsidian_vault discovers the configured Obsidian vault without granting write access. Managed Linear tools use the mcp_linear_ prefix.
+
+Reads above are local and do not activate capture, login, permissions or a feature. Native mutations use the approval broker's effective policy; clarification always requires an answer. Status is not authorization. Inspect error codes and delivery state; never resend an effect whose delivery is uncertain.
 "#;
 
 #[cfg(test)]
@@ -419,17 +414,17 @@ mod diagnostic_tests {
         let result = app_tool_error(&unrelated);
         assert!(result.get("_meta").is_none());
         assert!(!result.to_string().contains("fixture-private-payload"));
-        let result = call_tool_error("mcp_example_read", &unrelated);
+        let result = call_tool_error("mcp_linear_read", &unrelated);
         assert!(!result.to_string().contains("fixture-private-payload"));
 
         let mut native = AppError::new("turn_expired", "Turn expired");
         native.details = Some(json!({"retrySafe": false}));
-        let result = call_tool_error("computer_use", &native);
+        let result = call_tool_error("create_note", &native);
         assert_eq!(
             result["structuredContent"]["error"]["details"]["retrySafe"],
             false
         );
-        let result = call_tool_error("mcp_example_read", &error);
+        let result = call_tool_error("mcp_linear_read", &error);
         assert_eq!(result["_meta"]["clovy"]["diagnostic"]["remoteCode"], -32601);
     }
 }

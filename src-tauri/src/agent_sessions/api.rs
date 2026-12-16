@@ -1,4 +1,3 @@
-use super::skill_identity::{canonical_skill_id, canonical_skill_ids};
 use super::{
     AgentItemDto, AgentItemPayload, AgentRepository, AgentSafetyMode, MessageAttachmentPayload,
 };
@@ -58,8 +57,6 @@ pub struct StartRunRequest {
     pub surface: Option<String>,
     pub workspace_path: String,
     #[serde(default)]
-    pub enabled_skill_ids: Vec<String>,
-    #[serde(default)]
     pub attachments: Vec<String>,
     #[serde(default)]
     pub attachment_metadata: Vec<AttachmentMetadataInput>,
@@ -76,18 +73,6 @@ pub struct ResolveInterruptionRequest {
     pub run_id: String,
     pub interruption_id: String,
     pub resolution: Value,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetSkillEnabledRequest {
-    pub skill_id: String,
-    pub enabled: bool,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateSkillRequest {
-    pub skill_id: String,
-    pub content: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -659,17 +644,6 @@ pub async fn start_agent_run(app: AppHandle, request: StartRunRequest) -> Result
         std::path::Path::new(&workspace),
     )
     .await?;
-    let available_skills = agent_skill_catalog(&app, &repository).await?;
-    let requested_skills =
-        canonical_skill_ids(request.enabled_skill_ids.iter().map(String::as_str))
-            .into_iter()
-            .filter(|id| {
-                available_skills.iter().any(|skill| {
-                    skill.get("id").and_then(Value::as_str) == Some(id.as_str())
-                        && skill.get("enabled").and_then(Value::as_bool) == Some(true)
-                })
-            })
-            .collect::<Vec<_>>();
     let run = repository.create_run(&session.id, &model, None).await?;
     let surface = if request.surface.as_deref() == Some("home") {
         "home"
@@ -681,14 +655,6 @@ pub async fn start_agent_run(app: AppHandle, request: StartRunRequest) -> Result
             &run.id,
             &json!({"surface": surface, "workspace": workspace}),
         )
-        .await
-    {
-        let error = AppError::from(error);
-        mark_dispatch_failed(&repository, &run.id, &error).await;
-        return Err(error);
-    }
-    if let Err(error) = repository
-        .set_run_enabled_skills(&run.id, &requested_skills)
         .await
     {
         let error = AppError::from(error);
@@ -876,9 +842,6 @@ pub async fn cancel_agent_run(app: AppHandle, run_id: String) -> Result<(), AppE
     )
     .await;
     retire_conversation_run_interruptions(&repository.pool, &run.session_id, &run.id).await?;
-    if let Err(error) = crate::routines::mark_agent_run_terminal(&repository.pool, &run.id).await {
-        tracing::warn!(error_code=%error.code, "routine cancellation projection failed");
-    }
     if !host_owned_terminal && !running {
         let cancelled = repository.get_run(&run.id).await?;
         super::events::emit_persisted_run_cancelled(&app, &repository, &cancelled).await?;
@@ -1003,12 +966,6 @@ pub(crate) async fn claim_conversation_run_cancellation_with_signal(
         return Ok((false, false));
     }
     let changed = cancel_active_run_in_transaction(&mut tx, conversation_id, run_id).await?;
-    crate::routines::project_agent_run_terminal(
-        &mut tx,
-        run_id,
-        &crate::db::repositories::timestamp(),
-    )
-    .await?;
     let host_owned_terminal = changed && on_claim();
     tx.commit().await?;
     Ok((changed, host_owned_terminal))
@@ -1449,101 +1406,6 @@ fn image_mime_type(path: &std::path::Path) -> Option<&'static str> {
         _ => None,
     }
 }
-
-#[tauri::command]
-pub async fn list_agent_skills(app: AppHandle) -> Result<Vec<Value>, AppError> {
-    let repository = repository(&app).await?;
-    agent_skill_catalog(&app, &repository).await
-}
-
-#[tauri::command]
-pub async fn read_agent_skill(app: AppHandle, skill_id: String) -> Result<Value, AppError> {
-    super::skills::read_from_roots(&super::skills::skill_roots(&app), &skill_id).await
-}
-
-#[tauri::command]
-pub async fn update_agent_skill(
-    app: AppHandle,
-    request: UpdateSkillRequest,
-) -> Result<Value, AppError> {
-    super::skills::update_from_roots(
-        &super::skills::skill_roots(&app),
-        &request.skill_id,
-        &request.content,
-    )
-    .await?;
-    let repository = repository(&app).await?;
-    agent_skill_catalog(&app, &repository)
-        .await?
-        .into_iter()
-        .find(|skill| skill["id"] == canonical_skill_id(&request.skill_id))
-        .ok_or_else(|| AppError::new("agent_skill_not_found", "Skill was not found."))
-}
-
-pub(crate) async fn agent_skill_catalog(
-    app: &AppHandle,
-    repository: &AgentRepository,
-) -> Result<Vec<Value>, AppError> {
-    let overrides = super::skill_identity::skill_enabled_overrides(
-        repository
-            .skills()
-            .await?
-            .into_iter()
-            .map(|skill| (skill.id, skill.enabled)),
-    );
-    agent_skill_catalog_from_roots(super::skills::skill_roots(app), &overrides).await
-}
-
-async fn agent_skill_catalog_from_roots(
-    roots: Vec<(PathBuf, bool)>,
-    overrides: &HashMap<String, bool>,
-) -> Result<Vec<Value>, AppError> {
-    super::skills::catalog_from_roots(roots, overrides).await
-}
-
-#[tauri::command]
-pub async fn set_agent_skill_enabled(
-    app: AppHandle,
-    request: SetSkillEnabledRequest,
-) -> Result<Value, AppError> {
-    let repository = repository(&app).await?;
-    let catalog = agent_skill_catalog(&app, &repository).await?;
-    let id = canonical_skill_id(&request.skill_id);
-    if !super::skill_identity::valid_skill_id(&request.skill_id) {
-        return Err(AppError::new("agent_skill_invalid", "Skill id is invalid."));
-    }
-    let skill = catalog
-        .iter()
-        .find(|skill| skill["id"] == id)
-        .ok_or_else(|| AppError::new("agent_skill_not_found", "Skill was not found."))?;
-    if skill["editable"] != true {
-        return Err(AppError::new(
-            "agent_skill_read_only",
-            "User-global skills are read-only in Clovy.",
-        ));
-    }
-    super::skills::set_enabled_from_roots(
-        &repository.pool,
-        &super::skills::skill_roots(&app),
-        id,
-        request.enabled,
-        None,
-    )
-    .await?;
-    agent_skill_catalog(&app, &repository)
-        .await?
-        .into_iter()
-        .find(|skill| skill["id"] == id)
-        .ok_or_else(|| {
-            AppError::new(
-                "agent_skill_not_found",
-                "Skill was not found after changing its setting.",
-            )
-        })
-}
-
-#[cfg(test)]
-use super::{skill_catalog::skill_description, skill_identity::skill_file};
 
 /// Historical native/endpoint sessions continue through the selected local CLI.
 fn normalize_agent_model(model: &str) -> String {
@@ -2528,70 +2390,6 @@ mod tests {
         assert!(input.contains("launch-brief.custom"));
         assert!(input.contains(&attachments[0].path));
         assert!(input.ends_with("Summarize this."));
-    }
-
-    #[test]
-    fn skill_catalog_uses_frontmatter_description_instead_of_metadata_keys() {
-        assert_eq!(
-            skill_description(
-                "---\nname: pr920-proof\ndescription: \"Readable managed skill summary.\"\n---\n\n# Proof\nBody"
-            )
-            .as_deref(),
-            Some("Readable managed skill summary.")
-        );
-    }
-
-    #[tokio::test]
-    async fn obsidian_aliases_collapse_to_one_canonical_catalog_entry() {
-        let root = tempfile::tempdir().expect("managed skill root");
-        for (skill_id, description) in [
-            ("clovy-obsidian", "Canonical instructions"),
-            ("june-obsidian", "Legacy instructions"),
-        ] {
-            let path = skill_file(root.path(), skill_id);
-            std::fs::create_dir_all(path.parent().expect("skill parent")).expect("skill directory");
-            std::fs::write(
-                path,
-                format!("---\nname: {skill_id}\ndescription: {description}\n---\n"),
-            )
-            .expect("skill file");
-        }
-        let overrides = HashMap::from([("clovy-obsidian".to_string(), false)]);
-
-        let catalog =
-            agent_skill_catalog_from_roots(vec![(root.path().to_path_buf(), true)], &overrides)
-                .await
-                .expect("skill catalog");
-
-        assert_eq!(catalog.len(), 1);
-        assert_eq!(catalog[0]["id"], "clovy-obsidian");
-        assert_eq!(catalog[0]["name"], "clovy-obsidian");
-        assert_eq!(catalog[0]["description"], "Canonical instructions");
-        assert_eq!(catalog[0]["enabled"], false);
-    }
-
-    #[test]
-    fn bundled_obsidian_skill_has_correct_tool_reference_and_frontmatter() {
-        let skill_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("agent-skills")
-            .join("clovy-obsidian")
-            .join("SKILL.md");
-        let content = std::fs::read_to_string(&skill_path)
-            .unwrap_or_else(|_| panic!("skill file should exist at {}", skill_path.display()));
-        assert!(
-            content.contains("get_obsidian_vault"),
-            "skill must reference the unprefixed get_obsidian_vault host tool"
-        );
-        assert!(
-            !content.contains("june_obsidian.get_obsidian_vault"),
-            "skill must not reference the retired june_obsidian MCP server prefix"
-        );
-        assert!(content.contains("name: clovy-obsidian"));
-        assert_eq!(
-            skill_description(&content).as_deref(),
-            Some("Work with the Obsidian vault currently selected in Clovy.")
-        );
     }
 
     #[test]

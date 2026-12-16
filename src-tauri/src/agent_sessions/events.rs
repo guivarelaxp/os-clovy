@@ -73,13 +73,6 @@ pub(crate) async fn persist_runtime_event(
     if matches!(method, "run.completed" | "run.cancelled" | "run.failed") {
         let terminal =
             super::terminal::persist_terminal_event(&repository.pool, frame, sanitize_log).await?;
-        if terminal.is_some() {
-            if let Err(error) =
-                crate::routines::mark_agent_run_terminal(&repository.pool, &frame.run_id).await
-            {
-                tracing::warn!(agent_run_id = %frame.run_id, error_code = %error.code, "routine terminal projection failed");
-            }
-        }
         return Ok(terminal.map(|event| PersistedRuntimeEvent {
             method: event.method,
             event_id: event.event_id,
@@ -215,7 +208,6 @@ pub(crate) async fn persist_runtime_event(
                     None,
                 )
                 .await?;
-            crate::routines::mark_agent_run_waiting(&repository.pool, &frame.run_id).await?;
             let kind = params
                 .get("kind")
                 .and_then(Value::as_str)
@@ -267,7 +259,6 @@ pub(crate) async fn persist_runtime_event(
                 );
                 return Ok(None);
             }
-            crate::routines::mark_agent_run_resumed(&repository.pool, &frame.run_id).await?;
             if params
                 .get("compacted")
                 .and_then(Value::as_bool)

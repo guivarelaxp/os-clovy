@@ -85,7 +85,6 @@ const mocks = vi.hoisted(() => ({
   startAgentRun: vi.fn(),
   getLatestAgentRun: vi.fn(),
   cancelAgentRun: vi.fn(),
-  listAgentSkills: vi.fn().mockResolvedValue([]),
   openPrivacySettings: vi.fn(),
   startRecording: vi.fn(),
   startMeetingRecording: vi.fn(),
@@ -105,7 +104,6 @@ const mocks = vi.hoisted(() => ({
   listProviderModels: vi.fn(),
   playRecordingSound: vi.fn(),
   preloadRecordingSounds: vi.fn(),
-  preloadAgentSounds: vi.fn(),
   providerModelSettings: vi.fn(),
   gatewayRequest: vi.fn(),
   gatewayEventHandlers: new Set<(event: Record<string, unknown>) => void>(),
@@ -137,26 +135,9 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: mocks.getCurrentWindow,
 }));
 
-vi.mock("../lib/experimental-flags", () => ({
-  INITIAL_EXPERIMENTAL_UNLOCK_CLICK_STATE: { count: 0, startedAt: null },
-  experimentalBrowserUseEnabled: () => false,
-  registerExperimentalUnlockClick: vi.fn((state) => ({ state, unlocked: false })),
-  setExperimentalFlags: vi.fn(async (flags) => flags),
-  useExperimentalFlags: () => ({
-    unlocked: false,
-    browser_use: false,
-    loaded: true,
-    browserUseEnabled: false,
-  }),
-}));
-
 vi.mock("../lib/recording-sounds", () => ({
   playRecordingSound: mocks.playRecordingSound,
   preloadRecordingSounds: mocks.preloadRecordingSounds,
-}));
-
-vi.mock("../lib/agent-sounds", () => ({
-  preloadAgentSounds: mocks.preloadAgentSounds,
 }));
 
 vi.mock("../lib/tauri", () => ({
@@ -179,8 +160,6 @@ vi.mock("../lib/tauri", () => ({
     cancelRun: mocks.cancelAgentRun,
     retryRun: vi.fn(),
     resolveInterruption: vi.fn(),
-    listSkills: mocks.listAgentSkills,
-    updateSkill: vi.fn(),
   },
   listAgentSessions: mocks.listAgentSessions,
   dictationCapabilities: vi.fn().mockResolvedValue({
@@ -194,16 +173,10 @@ vi.mock("../lib/tauri", () => ({
       systemAudio: true,
     },
   }),
-  computerUseBeginRun: vi.fn().mockResolvedValue(undefined),
-  computerUseEndRun: vi.fn().mockResolvedValue(undefined),
-  computerUseStop: vi.fn().mockResolvedValue(undefined),
   LIVE_TRANSCRIPT_EVENT: "live-transcript-event",
   RECORDING_TELEMETRY_EVENT: "recording-telemetry",
   NOTE_PROCESSING_PROGRESS_EVENT: "note-processing-progress",
   NOTE_CALENDAR_CONTEXT_UPDATED_EVENT: "note-calendar-context-updated-event",
-  // The agent workspace mounts the pending skill-writes tray, whose loader
-  // reaches the Rust bridge through this named `invoke`. A quiet stub keeps
-  // these shortcut tests focused on the meetings surfaces.
   invoke: vi.fn(async () => []),
   bootstrapApp: mocks.bootstrapApp,
   createNote: mocks.createNote,
@@ -218,14 +191,6 @@ vi.mock("../lib/tauri", () => ({
   assignSessionToFolder: mocks.assignSessionToFolder,
   assignSessionToProfile: vi.fn(async () => undefined),
   removeSessionFromFolder: vi.fn(async () => undefined),
-  listMemories: vi.fn(async () => []),
-  memorySettings: vi.fn(async () => ({ enabled: true })),
-  createMemory: vi.fn(),
-  updateMemory: vi.fn(),
-  deleteMemory: vi.fn(),
-  setMemoryEnabled: vi.fn(),
-  setFolderInstructions: vi.fn(),
-  setFolderMemoryDisabled: vi.fn(),
   removeNoteFromFolder: mocks.removeNoteFromFolder,
   listNotes: mocks.listNotes,
   listFolders: mocks.listFolders,
@@ -248,7 +213,6 @@ vi.mock("../lib/tauri", () => ({
   listDictationHistory: mocks.listDictationHistory,
   dictationSettings: vi.fn().mockRejectedValue(new Error("dictation settings unavailable")),
   agentOpenReady: mocks.agentOpenReady,
-  routineOpenReady: vi.fn().mockResolvedValue(null),
   pendingMeetingStartRequest: mocks.readPendingMeetingStartRequest,
   acknowledgeMeetingStartRequest: mocks.acknowledgeMeetingStartRequest,
   startMeetingRecording: mocks.startMeetingRecording,
@@ -431,7 +395,6 @@ describe("App shortcuts", () => {
     }));
     mocks.getLatestAgentRun.mockResolvedValue(null);
     mocks.cancelAgentRun.mockResolvedValue(undefined);
-    mocks.listAgentSkills.mockResolvedValue([]);
     mocks.dictationHelperCommand.mockResolvedValue(undefined);
     mocks.listDictationHistory.mockResolvedValue({
       items: [],
@@ -1126,17 +1089,6 @@ describe("App shortcuts", () => {
     );
     expect(screen.getByRole("tab", { name: "Today" })).toHaveAttribute("data-active", "true");
     expect(mocks.listAgentSessions).not.toHaveBeenCalled();
-    expect(mocks.createAgentSession).not.toHaveBeenCalled();
-    expect(mocks.startAgentRun).not.toHaveBeenCalled();
-  });
-
-  it("routes a routine notification into Routines without opening a conversation", async () => {
-    render(<App />);
-    await screen.findByRole("tab", { name: "Today" });
-    const event = "clovy:routine:open";
-    await waitFor(() => expect(mocks.listeners.has(event)).toBe(true));
-    act(() => mocks.listeners.get(event)?.({ payload: { sessionId: "routine-run" } }));
-    expect(screen.getByRole("tab", { name: "Routines" })).toHaveAttribute("data-active", "true");
     expect(mocks.createAgentSession).not.toHaveBeenCalled();
     expect(mocks.startAgentRun).not.toHaveBeenCalled();
   });

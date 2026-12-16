@@ -27,8 +27,6 @@ describe("app shell copy in pt-BR", () => {
   });
 
   it("pluralizes app toasts and countdowns", () => {
-    expect(t("app.projects.added", { count: 1 })).toBe("1 projeto adicionado");
-    expect(t("app.projects.added", { count: 3 })).toBe("3 projetos adicionados");
     expect(t("app.inactivity.countdown", { count: 30 })).toBe(
       "O Clovy vai pausar esta gravação em 30 segundos se você não responder.",
     );

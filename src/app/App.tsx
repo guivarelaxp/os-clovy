@@ -30,7 +30,6 @@ import {
   type NoteDto,
 } from "../lib/tauri";
 import { preloadRecordingSounds } from "../lib/recording-sounds";
-import { preloadAgentSounds } from "../lib/agent-sounds";
 import { messageFromError } from "../lib/errors";
 import {
   getCurrentDataPartitionName,
@@ -55,7 +54,6 @@ import {
 } from "../lib/recording-notifications";
 import { RecordingTelemetryProvider } from "../lib/recording-telemetry-store";
 import { OPEN_SETTINGS_EVENT } from "../lib/menu-bar";
-import type { FolderDto } from "../lib/tauri";
 import type { RecordingSourceMode } from "../lib/tauri";
 import { retryPendingAutostartDefault } from "../lib/autostart";
 import { applyOnboardingReplayFlag, isOnboardingComplete } from "../lib/onboarding";
@@ -75,9 +73,6 @@ import {
 export { isAccessibilityBlocked, isMicrophoneRecordingBlocked } from "./app-helpers";
 
 import { useAppExternalEvents } from "./use-app-external-events";
-
-import { useAgentAttentionNotifications } from "./use-agent-attention-notifications";
-import { startAgentRunSettlementRelay } from "../lib/agent-run-settlement";
 
 import { useDataPartitionRefresh } from "./use-data-partition-refresh";
 
@@ -156,9 +151,7 @@ export function App() {
     setSettingsReturnView,
     settingsTab,
     setSettingsTab,
-    memoryFolderFilter,
     openSettings,
-    openMemorySettings,
     changeSettingsTab,
     originFolderId,
     setOriginFolderId,
@@ -360,12 +353,6 @@ export function App() {
   const selectedRecovery = selectedNote ? recoveriesByNote.get(selectedNote.id) : undefined;
   const noteDetailScrollerActive = activeView === "meetings" && !!selectedNote;
   const detailScrollerActive = activeView === "folders" && !!state.selectedFolderId;
-  // A settings drill-in (e.g. a skill detail) that pins its own frosted
-  // breadcrumb bar at the top of the panel and scrolls its content beneath —
-  // the same pinned-bar mechanic as opening a meeting note from a folder. When
-  // set, the outer body stops scrolling so the pinned bar stays fixed.
-  const [settingsDetailPinned, setSettingsDetailPinned] = useState(false);
-  const settingsDetailScrollerActive = activeView === "settings" && settingsDetailPinned;
 
   // ---- Tabs ------------------------------------------------------------
   // The current live navigation, reduced to a snapshot. Fields are gated by
@@ -496,7 +483,6 @@ export function App() {
 
   useEffect(() => {
     preloadRecordingSounds();
-    preloadAgentSounds();
   }, []);
 
   // The card scroller's thumb fades in with scroll/pointer activity and back
@@ -514,12 +500,6 @@ export function App() {
     return attachScrollThumbFade(el);
   }, [noteDetailScrollerActive, selectedNoteId]);
 
-  // Leaving the settings view drops any pinned settings drill-in, so the body
-  // scroller is never left frozen for a view that has no pinned bar.
-  useEffect(() => {
-    if (activeView !== "settings") setSettingsDetailPinned(false);
-  }, [activeView]);
-
   useEffect(() => {
     let aborted = false;
     let unlisten: (() => void) | undefined;
@@ -536,15 +516,6 @@ export function App() {
   }, [openSettings]);
 
   useAppExternalEvents(setActiveView);
-
-  useEffect(
-    () =>
-      startAgentRunSettlementRelay({
-        resolveTitle: () => undefined,
-      }),
-    [],
-  );
-  useAgentAttentionNotifications({ activeViewRef, dictationWorkflowActiveRef, recordingStatusRef });
 
   const flushNotesForUpdate = useCallback(
     () => noteSaveController.flushAll(),
@@ -966,13 +937,6 @@ export function App() {
     }
   }
 
-  function handleFoldersImported(folders: FolderDto[]) {
-    for (const folder of folders) {
-      dispatch({ type: "folderCreated", folder });
-    }
-    toast.success(t("app.projects.added", { count: folders.length }));
-  }
-
   async function handleRenameFolder(folderId: string, name: string, description?: string) {
     try {
       const folder = await renameFolder(folderId, name, description);
@@ -1368,7 +1332,6 @@ export function App() {
     handleFinishRecording,
     handleKeepRecordingAfterMeetingEnd,
     handleFlushNote,
-    handleFoldersImported,
     handlePauseRecording,
     handleRecovery,
     handleRemoveNoteFromFolder,
@@ -1385,14 +1348,12 @@ export function App() {
     handleStartRecording,
     handleStopNowAfterMeetingEnd,
     handleUpdateNote,
-    memoryFolderFilter,
     meetingEndCountdown,
     microphoneBlocked,
     microphoneStatus,
     noteDetailScrollRef,
     noteToolbarActions,
     notesListRef,
-    openMemorySettings,
     openTab,
     originAllNotes,
     originFolder,
@@ -1408,7 +1369,6 @@ export function App() {
     setMoveDialogNoteIds,
     setOriginAllNotes,
     setOriginFolderId,
-    setSettingsDetailPinned,
     setSettingsReturnView,
     setSettingsTab,
     settingsTab,
@@ -1467,7 +1427,6 @@ export function App() {
     setSidebarResizing,
     setSidebarTransition,
     setSidebarWidth,
-    settingsDetailScrollerActive,
     settingsReturnView,
     settingsTab,
     sidebarCollapsed,

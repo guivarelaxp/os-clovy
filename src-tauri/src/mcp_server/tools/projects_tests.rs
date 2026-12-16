@@ -20,11 +20,14 @@ fn project_arguments_require_explicit_deletion_and_bound_fields() {
         &json!({"name":"p","instructions":"x".repeat(4001)})
     )
     .is_err());
-    assert!(validate(
-        "update_project",
-        &json!({"projectId":"p","instructions":null,"description":null,"memoryDisabled":true})
-    )
-    .is_ok());
+    for (field, value) in [
+        ("instructions", json!("legacy")),
+        ("memoryDisabled", json!(true)),
+        ("memoryCount", json!(2)),
+    ] {
+        assert!(validate("create_project", &json!({"name":"p",field:value})).is_err());
+        assert!(validate("update_project", &json!({"projectId":"p",field:value})).is_err());
+    }
 }
 
 #[tokio::test]
@@ -59,9 +62,23 @@ async fn approved_projects_preserve_plural_associations_and_delete_only_the_proj
     repo.create_memory("default", Some(a), "Remember", "user")
         .await
         .unwrap();
-    let updated=call(&ctx,"update_project",&json!({"projectId":a,"name":"Updated","instructions":"Keep context","memoryDisabled":true,"description":"Description"})).await.unwrap();
+    let updated = call(
+        &ctx,
+        "update_project",
+        &json!({"projectId":a,"name":"Updated","description":"Description"}),
+    )
+    .await
+    .unwrap();
     assert_eq!(updated["name"], "Updated");
-    assert_eq!(updated["memoryDisabled"], true);
+    let fetched = call(&ctx, "get_project", &json!({"projectId":a}))
+        .await
+        .unwrap();
+    let list = call(&ctx, "list_projects", &json!({})).await.unwrap();
+    for item in [&p1, &updated, &fetched, &list] {
+        for key in ["instructions", "memoryDisabled", "memoryCount"] {
+            assert!(!item.to_string().contains(key), "{item}");
+        }
+    }
     for project in [a, b] {
         call(
             &ctx,
@@ -126,12 +143,11 @@ async fn approved_projects_preserve_plural_associations_and_delete_only_the_proj
     .await
     .unwrap();
     assert_eq!(sessions, vec![b]);
-    let deleted_memories: i64 =
-        sqlx::query_scalar::query_scalar("SELECT COUNT(*) FROM memory_tombstones")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(deleted_memories, 1);
+    let preserved_memories: i64 = sqlx::query_scalar::query_scalar("SELECT COUNT(*) FROM memories")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(preserved_memories, 1);
 }
 
 #[tokio::test]

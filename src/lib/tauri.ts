@@ -8,7 +8,6 @@ import type {
   AgentRuntimeBindings,
   AgentSafetyMode,
   AgentSessionDto,
-  AgentSkillDto,
   ResolveAgentInterruptionRequest,
   StartAgentRunRequest,
 } from "./agent-runtime-contract";
@@ -72,9 +71,6 @@ export const agentRuntimeBindings: AgentRuntimeBindings = {
   retryRun: (runId) => invoke<AgentRunDto>("retry_agent_run", { runId }),
   resolveInterruption: (request) => invoke<AgentRunDto>("resolve_agent_interruption", { request }),
   listArtifacts: (sessionId) => invoke<AgentArtifactDto[]>("list_agent_artifacts", { sessionId }),
-  listSkills: () => invoke<AgentSkillDto[]>("list_agent_skills"),
-  setSkillEnabled: (skillId, enabled) =>
-    invoke<AgentSkillDto>("set_agent_skill_enabled", { request: { skillId, enabled } }),
 };
 
 export const listAgentSessions = agentRuntimeBindings.listSessions;
@@ -90,12 +86,6 @@ export const retryAgentRun = agentRuntimeBindings.retryRun;
 export const resolveAgentInterruption = (request: ResolveAgentInterruptionRequest) =>
   agentRuntimeBindings.resolveInterruption(request);
 export const listAgentArtifacts = agentRuntimeBindings.listArtifacts;
-export const listAgentSkills = agentRuntimeBindings.listSkills;
-export const readAgentSkill = (skillId: string) =>
-  invoke<{ content: string; readOnly: boolean }>("read_agent_skill", { skillId });
-export const updateAgentSkill = (skillId: string, content: string) =>
-  invoke<AgentSkillDto>("update_agent_skill", { request: { skillId, content } });
-export const setAgentSkillEnabled = agentRuntimeBindings.setSkillEnabled;
 
 /** DOM drops in WKWebView contain bytes but no source filesystem path. */
 export async function stageAgentAttachmentBytes(name: string, bytes: Uint8Array) {
@@ -121,7 +111,6 @@ export type {
   AgentRunDto,
   AgentSafetyMode,
   AgentSessionDto,
-  AgentSkillDto,
 };
 
 export async function printCurrentWebview() {
@@ -142,34 +131,10 @@ export type FolderDto = {
   id: string;
   name: string;
   description?: string;
-  instructions?: string;
-  memoryDisabled: boolean;
-  localPath?: string;
   createdAt: string;
   updatedAt: string;
 };
 
-export type ClaudeProjectCandidate = {
-  name: string;
-  path: string;
-  lastUsedAt?: string;
-  alreadyAdded: boolean;
-};
-
-export type MemoryDto = {
-  id: string;
-  folderId?: string;
-  content: string;
-  source: "agent" | "user";
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type MemorySettingsDto = {
-  enabled: boolean;
-};
-
-/** Which project (folder) an agent session is filed under. */
 export type SessionFolderDto = {
   sessionId: string;
   folderId: string;
@@ -664,22 +629,6 @@ export type ImportedAgentFile = {
   previewDataUrl?: string | null;
 };
 
-export type AgentSkillInfo = {
-  name: string;
-  description?: string;
-  category?: string;
-  enabled?: boolean;
-};
-
-export type AgentSkillDocument = {
-  name: string;
-  relativePath: string;
-  content: string;
-  /** True for skills loaded from an external dir (e.g. ~/.agents/skills).
-   *  Clovy can read but not write them, so the editor is read-only. */
-  readOnly?: boolean;
-};
-
 export type BootstrapResponse = {
   folders: FolderDto[];
   notes: NoteListItemDto[];
@@ -783,14 +732,6 @@ export async function listFolders() {
   return invoke<FolderDto[]>("list_folders");
 }
 
-export async function discoverClaudeProjects() {
-  return invoke<ClaudeProjectCandidate[]>("discover_claude_projects");
-}
-
-export async function importClaudeProjects(paths: string[]) {
-  return invoke<FolderDto[]>("import_claude_projects", { request: { paths } });
-}
-
 export async function assignNoteToFolder(noteId: string, folderId: string) {
   return invoke<NoteDto>("assign_note_to_folder", {
     request: { noteId, folderId },
@@ -876,58 +817,12 @@ export async function deleteDictionaryEntry(entryId: string) {
   });
 }
 
-export async function listMemories(folderId?: string, includeGlobal = false) {
-  return invoke<MemoryDto[]>("list_memories", {
-    folderId,
-    includeGlobal,
-  });
-}
-
-export async function createMemory(input: {
-  folderId?: string;
-  content: string;
-  source: "agent" | "user";
-}) {
-  return invoke<MemoryDto>("create_memory", input);
-}
-
-export async function updateMemory(id: string, content: string) {
-  return invoke<MemoryDto>("update_memory", { id, content });
-}
-
-export async function deleteMemory(id: string) {
-  return invoke<void>("delete_memory", { id });
-}
-
-export async function setFolderInstructions(folderId: string, instructions?: string) {
-  return invoke<FolderDto>("set_folder_instructions", {
-    folderId,
-    instructions,
-  });
-}
-
-export async function setFolderMemoryDisabled(folderId: string, disabled: boolean) {
-  return invoke<FolderDto>("set_folder_memory_disabled", {
-    folderId,
-    disabled,
-  });
-}
-
-export async function memorySettings() {
-  return invoke<MemorySettingsDto>("memory_settings");
-}
-
-export async function setMemoryEnabled(enabled: boolean) {
-  return invoke<MemorySettingsDto>("set_memory_enabled", { enabled });
-}
-
 export async function sendAppNotification(input: {
   title: string;
   body: string;
   sound?: string;
   group?: string;
   sessionId?: string;
-  routineSessionId?: string;
 }) {
   return invoke<void>("send_app_notification", { request: input });
 }
@@ -939,10 +834,6 @@ export async function sendAppNotification(input: {
  */
 export async function agentOpenReady() {
   return invoke<string | null>("agent_open_ready");
-}
-
-export async function routineOpenReady() {
-  return invoke<string | null>("routine_open_ready");
 }
 
 export type PendingMeetingStartRequest = {
@@ -1386,55 +1277,6 @@ export async function latestDictationEvent() {
   return parseDictationHelperEvent(payload);
 }
 
-// --- Clovy-owned browser sessions ---
-
-export type BrowserSession = {
-  sessionId: string;
-  mode: "background" | "visible";
-  suspended: boolean;
-};
-
-export async function browserAccessGet() {
-  return invoke<boolean>("browser_access_get");
-}
-
-export async function browserAccessSet(enabled: boolean) {
-  return invoke<boolean>("browser_access_set", { enabled });
-}
-
-export async function browserStopSession(sessionId: string) {
-  return invoke<void>("browser_stop_session", { sessionId });
-}
-
-export async function browserSessions() {
-  return invoke<BrowserSession[]>("browser_sessions");
-}
-
-/** Suspend every agent capture and action before exposing the login window. */
-export async function browserHumanTakeover(sessionId: string) {
-  return invoke<void>("browser_human_takeover", { sessionId });
-}
-
-/** Only an explicit user gesture returns control after human takeover. */
-export async function browserResumeControl(sessionId: string) {
-  return invoke<void>("browser_resume_control", { sessionId });
-}
-
-export type RoutineBrowserAccess = {
-  enabled: boolean;
-  serverName?: string | null;
-};
-
-export async function routineBrowserAccessGet(jobId: string) {
-  return invoke<RoutineBrowserAccess>("routine_browser_access_get", { jobId });
-}
-
-export async function routineBrowserAccessSet(input: { jobId: string; enabled: boolean }) {
-  return invoke<RoutineBrowserAccess>("routine_browser_access_set", {
-    request: input,
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Private connectors (local mode): Google and Linear
 // ---------------------------------------------------------------------------
@@ -1529,34 +1371,7 @@ export type ConnectorAccount = {
   viaGh?: boolean;
 };
 
-/** Per-routine trust mode for connector action tools. Distinct from the
- * Sandboxed/Unrestricted machine-access choice: trust governs what a routine
- * may do with your Google account, not with your machine. */
-export type RoutineTrustMode = "read_only" | "approval" | "autonomous";
-
-export type RoutineTrust = {
-  trustMode: RoutineTrustMode;
-  /** Completed approval-mode runs; >= 3 unlocks autonomous. */
-  approvalRunCount: number;
-  /** Connector action tool names the user granted for autonomous runs. */
-  autonomousTools: string[];
-  /** Per-job auto MCP server names minted for an autonomous grant (e.g.
-   * "june_gmail_auto_ab12cd34"). Returned by routine_trust_set; the job's
-   * enabled_toolsets swaps the actions servers for these. */
-  autonomousServers?: string[];
-};
-
 export type ConnectorTriggerKind = "email_received" | "event_upcoming";
-
-export type ConnectorTrigger = {
-  id: string;
-  jobId: string;
-  kind: ConnectorTriggerKind;
-  accountId: string;
-  /** Kind-specific settings: event_upcoming carries `leadMinutes` (number)
-   * and `externalOnly` (boolean); email_received carries none today. */
-  config: Record<string, unknown>;
-};
 
 /** One connector action call parked in the Rust proxy waiting for the user.
  * `argsPreview` is already redacted on the Rust side. */
@@ -1568,43 +1383,6 @@ export type PendingConnectorApproval = {
   summary: string;
   argsPreview: string;
   requestedAtMs: number;
-};
-
-/** Local facts only: the grant, the bundled driver and macOS access
- * (ADR-0067). No plan, vision model or remote rollout. */
-export type ComputerUseStatusDto = {
-  platform?: "macos" | "windows" | "unsupported";
-  platformSupported: boolean;
-  grantEnabled: boolean;
-  driverAvailable: boolean;
-  driverVersion?: string;
-  accessibility: boolean;
-  screenRecording: boolean;
-  ready: boolean;
-  state:
-    | "off"
-    | "permission_missing"
-    | "ready"
-    | "unsupported"
-    | "driver_missing"
-    | "driver_mismatch"
-    | "error"
-    | (string & {});
-  error?: string;
-};
-
-/** One state-changing Computer use call parked in the app-owned Rust broker.
- * The capture path, when present, is already scoped for read-only asset access
- * by the native shell. */
-export type PendingComputerUseApprovalDto = {
-  approvalId: string;
-  actionId: string;
-  action: string;
-  targetApp: string;
-  summary: string;
-  capturePath?: string;
-  requestedAtMs: number;
-  expiresAtMs: number;
 };
 
 /** Tauri event: the connected-accounts list changed (connect, disconnect, or
@@ -1629,15 +1407,6 @@ export const GITHUB_DEVICE_CODE_EVENT = "clovy://connectors-github-device-code";
 /** Tauri event: the pending connector-approval set changed.
  * Payload: `{ pendingCount: number }`. */
 export const CONNECTOR_APPROVALS_CHANGED_EVENT = "clovy://connector-approvals-changed";
-
-/** Tauri event: the app-owned Computer use approval queue changed.
- * Payload: `{ pendingCount: number }`. */
-export const COMPUTER_USE_APPROVALS_CHANGED_EVENT = "clovy://computer-use-approvals-changed";
-
-/** Browser-local signal used to keep the Plugins and Settings fronts in sync
- * after either one changes the single native grant. */
-export const COMPUTER_USE_STATUS_CHANGED_EVENT = "clovy:computer-use-status-changed";
-
 export async function connectorsList() {
   return invoke<ConnectorAccount[]>("connectors_list");
 }
@@ -1793,71 +1562,6 @@ export async function obsidianDisconnect() {
   return invoke<ObsidianStatus>("obsidian_disconnect");
 }
 
-export async function routineTrustGet(jobId: string) {
-  return invoke<RoutineTrust | null>("routine_trust_get", { jobId });
-}
-
-/** Persists a routine's trust mode. Errors with code
- * "routine_trust_not_earned" when autonomous is requested before the earned
- * threshold. Returns the stored record, including any minted
- * `autonomousServers` for an autonomous grant. */
-export async function routineTrustSet(input: {
-  jobId: string;
-  trustMode: RoutineTrustMode;
-  autonomousTools?: string[];
-}) {
-  return invoke<RoutineTrust>("routine_trust_set", {
-    request: {
-      jobId: input.jobId,
-      trustMode: input.trustMode,
-      autonomousTools: input.autonomousTools,
-    },
-  });
-}
-
-/** Credits a completed run toward the earned-autonomy threshold. Idempotent
- * per run id and gated on the routine being in approval mode with the run
- * finishing after approval was enabled, so it is safe to call for every
- * finished run. Returns the updated record, or null when nothing was credited. */
-export async function routineTrustRecordRun(input: {
-  jobId: string;
-  runId: string;
-  runEndedAt: string;
-}) {
-  return invoke<RoutineTrust | null>("routine_trust_record_run", {
-    request: {
-      jobId: input.jobId,
-      runId: input.runId,
-      runEndedAt: input.runEndedAt,
-    },
-  });
-}
-
-export async function connectorTriggersList(jobId?: string) {
-  return invoke<ConnectorTrigger[]>("connector_triggers_list", { jobId });
-}
-
-/** Upserts the event trigger for a routine (one trigger per job). */
-export async function connectorTriggerSet(input: {
-  jobId: string;
-  kind: ConnectorTriggerKind;
-  accountId: string;
-  config: Record<string, unknown>;
-}) {
-  return invoke<ConnectorTrigger>("connector_trigger_set", {
-    request: {
-      jobId: input.jobId,
-      kind: input.kind,
-      accountId: input.accountId,
-      config: input.config,
-    },
-  });
-}
-
-export async function connectorTriggerDelete(id: string) {
-  return invoke<void>("connector_trigger_delete", { id });
-}
-
 export async function connectorApprovalsPending() {
   return invoke<PendingConnectorApproval[]>("connector_approvals_pending");
 }
@@ -1877,59 +1581,6 @@ export async function connectorApprovalsRespondAll(input: {
     approve: input.approve,
     approvalIds: input.approvalIds,
   });
-}
-
-export async function computerUseStatus() {
-  return invoke<ComputerUseStatusDto>("computer_use_status");
-}
-
-export async function setComputerUseGrant(enabled: boolean) {
-  return invoke<ComputerUseStatusDto>("set_computer_use_grant", {
-    request: { enabled },
-  });
-}
-
-export async function computerUseRequestPermissions() {
-  return invoke<ComputerUseStatusDto>("computer_use_request_permissions");
-}
-
-export async function setComputerUsePermissionDragBounds(
-  bounds: RecordingPresenceBoundsDto | null,
-  target?: "helper" | "host",
-) {
-  return invoke<void>("set_computer_use_permission_drag_bounds", {
-    request: { bounds, target: bounds ? target : undefined },
-  });
-}
-
-export async function computerUseStop() {
-  return invoke<{ stopped: boolean }>("computer_use_stop");
-}
-
-export async function computerUseBeginRun(sessionId: string) {
-  return invoke<void>("computer_use_begin_run", {
-    request: { sessionId },
-  });
-}
-
-export async function computerUseEndRun(sessionId: string) {
-  return invoke<void>("computer_use_end_run", {
-    request: { sessionId },
-  });
-}
-
-export async function computerUseApprovalsPending() {
-  return invoke<PendingComputerUseApprovalDto[]>("computer_use_approvals_pending");
-}
-
-export async function respondComputerUseApproval(input: { approvalId: string; approve: boolean }) {
-  return invoke<void>("computer_use_approval_respond", {
-    request: { approvalId: input.approvalId, approve: input.approve },
-  });
-}
-
-export function computerUseCaptureSrc(path: string) {
-  return convertFileSrc(path);
 }
 
 export type LocalTranscriptionModelState =

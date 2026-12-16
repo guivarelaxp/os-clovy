@@ -13,8 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { computerUseBundleIdentifier } from "../../scripts/computer-use-dev.mjs";
+import { afterEach, describe, it, expect } from "./script-test.mjs";
+import { devHelperBundleIdentifier } from "../../scripts/dev-helper-identity.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const sandboxes = [];
@@ -73,19 +73,11 @@ function createSandbox() {
   cpSync(path.join(repoRoot, "scripts"), path.join(sandbox, "scripts"), { recursive: true });
   // Native helper builds are covered separately; assert the launcher prepares them.
   writeFileSync(
-    path.join(sandbox, "scripts", "prepare-computer-use.mjs"),
-    'import { existsSync } from "node:fs"; if (!existsSync("prepared-local-transcriber")) throw new Error("Local helper resource must exist before Cargo validation");',
-  );
-  writeFileSync(
     path.join(sandbox, "scripts", "prepare-local-transcriber.mjs"),
     'import { writeFileSync } from "node:fs"; writeFileSync("prepared-local-transcriber", "yes"); writeFileSync("local-helper-developer-dir", process.env.DEVELOPER_DIR ?? "");',
   );
-  writeFileSync(
-    path.join(sandbox, "scripts", "prepare-agent-browser.mjs"),
-    'import { writeFileSync } from "node:fs"; writeFileSync("prepared-private-browser", "synthetic launcher fixture");',
-  );
   mkdirSync(path.join(sandbox, "src-tauri"), { recursive: true });
-  for (const file of ["agent-desktop-pin.json", "tauri.conf.json", "tauri.macos.conf.json"]) {
+  for (const file of ["tauri.conf.json", "tauri.macos.conf.json"]) {
     cpSync(path.join(repoRoot, "src-tauri", file), path.join(sandbox, "src-tauri", file));
   }
   const bin = path.join(sandbox, "bin");
@@ -101,67 +93,70 @@ function createSandbox() {
   return { sandbox, bin };
 }
 
-describe.runIf(process.platform === "darwin")("pnpm tauri:dev launcher", () => {
-  it.each([
-    "",
-    "dev.guilhermexp.clovy.fixture",
-  ])("uses the same resolved helper identity before and inside Tauri (override=%s)", (identifierOverride) => {
-    const { sandbox, bin } = createSandbox();
-    writeFileSync(
-      path.join(bin, "git"),
-      '#!/bin/sh\nprintf "%s\\n" "codex/jun-123-parakeet-fixture"\n',
-    );
-    chmodSync(path.join(bin, "git"), 0o755);
-    const helper = path.join(sandbox, "scripts", "prepare-local-transcriber.mjs");
-    writeFileSync(
-      helper,
-      'import { appendFileSync, writeFileSync } from "node:fs"; writeFileSync("prepared-local-transcriber", "yes"); appendFileSync("helper-identifiers", (process.env.CLOVY_DEV_APP_IDENTIFIER ?? "") + "\\n");',
-    );
-    // Stand in for Tauri invoking beforeDevCommand with the child's environment.
-    writeFileSync(
-      path.join(bin, "tauri"),
-      '#!/bin/sh\nexec "$CLOVY_SANDBOX_NODE" "$CLOVY_SANDBOX_LOCAL_HELPER"\n',
-    );
-    const launch = spawnSync(process.execPath, [path.join(sandbox, "scripts", "tauri-dev.mjs")], {
-      cwd: sandbox,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        CLOVY_DEV_APP_IDENTIFIER: identifierOverride,
-        CLOVY_DEV_SIGNING_IDENTITY: "-",
-        CLOVY_SANDBOX_NODE: process.execPath,
-        CLOVY_SANDBOX_LOCAL_HELPER: helper,
-        VITE_PORT: "1999",
-      },
-      timeout: 30_000,
+(process.platform === "darwin" ? describe : describe.skip)("pnpm tauri:dev launcher", () => {
+  for (const identifierOverride of ["", "dev.guilhermexp.clovy.fixture"]) {
+    it(`uses the same resolved helper identity before and inside Tauri (override=${identifierOverride})`, () => {
+      const { sandbox, bin } = createSandbox();
+      writeFileSync(
+        path.join(bin, "git"),
+        '#!/bin/sh\nprintf "%s\\n" "codex/jun-123-parakeet-fixture"\n',
+      );
+      chmodSync(path.join(bin, "git"), 0o755);
+      const helper = path.join(sandbox, "scripts", "prepare-local-transcriber.mjs");
+      writeFileSync(
+        helper,
+        'import { appendFileSync, writeFileSync } from "node:fs"; writeFileSync("prepared-local-transcriber", "yes"); appendFileSync("helper-identifiers", (process.env.CLOVY_DEV_APP_IDENTIFIER ?? "") + "\\n");',
+      );
+      // Stand in for Tauri invoking beforeDevCommand with the child's environment.
+      writeFileSync(
+        path.join(bin, "tauri"),
+        '#!/bin/sh\nexec "$CLOVY_SANDBOX_NODE" "$CLOVY_SANDBOX_LOCAL_HELPER"\n',
+      );
+      const launch = spawnSync(process.execPath, [path.join(sandbox, "scripts", "tauri-dev.mjs")], {
+        cwd: sandbox,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          CLOVY_DEV_APP_IDENTIFIER: identifierOverride,
+          CLOVY_DEV_SIGNING_IDENTITY: "-",
+          CLOVY_SANDBOX_NODE: process.execPath,
+          CLOVY_SANDBOX_LOCAL_HELPER: helper,
+          VITE_PORT: "1999",
+        },
+        timeout: 30_000,
+      });
+      expect(launch.status, launch.stderr).toBe(0);
+      const configured = JSON.parse(
+        readFileSync(path.join(sandbox, "src-tauri", ".tauri.dev.generated.json"), "utf8"),
+      );
+      if (identifierOverride) expect(configured.identifier).toBe(identifierOverride);
+      else expect(configured.identifier).not.toBe("dev.guilhermexp.clovy");
+      expect(readFileSync(path.join(sandbox, "helper-identifiers"), "utf8").split("\n")).toEqual([
+        configured.identifier,
+        configured.identifier,
+        "",
+      ]);
     });
-    expect(launch.status, launch.stderr).toBe(0);
-    const configured = JSON.parse(
-      readFileSync(path.join(sandbox, "src-tauri", ".tauri.dev.generated.json"), "utf8"),
-    );
-    if (identifierOverride) expect(configured.identifier).toBe(identifierOverride);
-    else expect(configured.identifier).not.toBe("dev.guilhermexp.clovy");
-    expect(readFileSync(path.join(sandbox, "helper-identifiers"), "utf8").split("\n")).toEqual([
-      configured.identifier,
-      configured.identifier,
-      "",
-    ]);
-  });
-
+  }
   it("starts Tauri while existing authorizations and signed helper copies survive", () => {
     const { sandbox, bin } = createSandbox();
-    const pin = JSON.parse(
-      readFileSync(path.join(sandbox, "src-tauri", "agent-desktop-pin.json"), "utf8"),
-    );
-    const helperIdentifier = computerUseBundleIdentifier({
-      baseIdentifier: pin.bundleIdentifier,
+    const helperIdentifier = devHelperBundleIdentifier({
+      baseIdentifier: "dev.clovy.test.local-transcriber",
       profile: "debug",
       worktreeRoot: sandbox,
     });
     const helpers = [
-      path.join(sandbox, ".tauri-helper", pin.bundleName),
-      path.join(sandbox, "src-tauri", "target", "debug", "native", "bin", pin.bundleName),
+      path.join(sandbox, ".tauri-helper", "Clovy Local Transcriber.app"),
+      path.join(
+        sandbox,
+        "src-tauri",
+        "target",
+        "debug",
+        "native",
+        "bin",
+        "Clovy Local Transcriber.app",
+      ),
     ];
     for (const helper of helpers) {
       mkdirSync(helper, { recursive: true });

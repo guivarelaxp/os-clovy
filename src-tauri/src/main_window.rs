@@ -87,24 +87,18 @@ pub fn setup(app: &tauri::App) {
     }
 }
 
-/// Close hides (every system); on macOS also the first-click bridge and the
-/// Computer use driver prewarm on focus.
+/// Close hides the window. On macOS install the first-click bridge as well.
 pub fn register_lifecycle(app: &AppHandle, window: &WebviewWindow) {
     #[cfg(target_os = "macos")]
     crate::install_main_window_first_mouse_bridge(app, window);
     let lifecycle_app = app.clone();
-    window.on_window_event(move |event| match event {
-        tauri::WindowEvent::CloseRequested { api, .. } => {
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             if close_action() == CloseAction::Hide {
                 api.prevent_close();
                 hide(&lifecycle_app);
             }
         }
-        #[cfg(target_os = "macos")]
-        tauri::WindowEvent::Focused(true) => {
-            crate::computer_use::schedule_driver_prewarm(&lifecycle_app);
-        }
-        _ => {}
     });
 }
 

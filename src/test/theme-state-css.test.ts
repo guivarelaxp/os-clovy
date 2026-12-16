@@ -18,15 +18,6 @@ function cssRuleFor(selector: string, css = appCss) {
   throw new Error(`Unclosed CSS rule for ${selector}`);
 }
 
-describe("Markdown result styles", () => {
-  it("preserves whole words when markdown tables calculate column widths", () => {
-    const cells = cssRuleFor(".agent-md-table th,\n.agent-md-table td");
-
-    expect(cells).toContain("overflow-wrap: break-word;");
-    expect(cells).toContain("vertical-align: top;");
-  });
-});
-
 describe("Clovy theme-state parity", () => {
   it("lifts the semantic accent and flips its foreground in dark mode", () => {
     const darkTokens = cssRuleFor('[data-theme="dark"]', tokensCss);

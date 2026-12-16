@@ -188,18 +188,6 @@ export type AgentArtifactDto = {
   createdAt: string;
 };
 
-export type AgentSkillDto = {
-  id: string;
-  name: string;
-  description: string;
-  source: "managed" | "user_global";
-  enabled: boolean;
-  configuredEnabled: boolean;
-  readable: boolean;
-  error: { code: string; message: string } | null;
-  editable: boolean;
-};
-
 type RuntimeFrameBase = {
   protocolVersion: typeof AGENT_RUNTIME_PROTOCOL_VERSION;
   sessionId: string;
@@ -362,6 +350,4 @@ export type AgentRuntimeBindings = {
   retryRun(runId: string): Promise<AgentRunDto>;
   resolveInterruption(input: ResolveAgentInterruptionRequest): Promise<AgentRunDto>;
   listArtifacts(sessionId: string): Promise<AgentArtifactDto[]>;
-  listSkills(): Promise<AgentSkillDto[]>;
-  setSkillEnabled(skillId: string, enabled: boolean): Promise<AgentSkillDto>;
 };

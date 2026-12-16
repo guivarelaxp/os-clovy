@@ -152,7 +152,6 @@ fn handler(notes: SqlitePool, store: ActivityStore) -> channel::Handler {
         let data = McpData {
             notes: notes.clone(),
             profile: "default".into(),
-            memory_enabled: true,
             activity: ActivityAccess::Open {
                 store: store.clone(),
                 settings: ActivitySettings {
@@ -516,7 +515,6 @@ fn turn_handler(notes: SqlitePool) -> channel::TurnHandler {
         let data = McpData {
             notes: notes.clone(),
             profile: "default".into(),
-            memory_enabled: true,
             activity: ActivityAccess::Off,
             now: at(9, 8),
         };
@@ -727,8 +725,6 @@ impl ExternalFixture {
                 timeout,
             ),
         );
-        let settings = root.path().join("memory-settings.json");
-        std::fs::write(&settings, br#"{"enabled":true}"#).unwrap();
         let fixture_recordings = root.path().to_path_buf();
         let fixture_notes = notes.clone();
         let fixture_profile = Arc::clone(&profile);
@@ -737,7 +733,6 @@ impl ExternalFixture {
             let notes = fixture_notes.clone();
             let profile = fixture_profile.lock().unwrap().clone();
             let approvals = Arc::clone(&fixture_approvals);
-            let settings = settings.clone();
             let recordings = fixture_recordings.clone();
             Box::pin(async move {
                 let channel::Connection::External(connection) = connection else {
@@ -746,7 +741,6 @@ impl ExternalFixture {
                 let data = McpData {
                     notes,
                     profile,
-                    memory_enabled: true,
                     activity: ActivityAccess::Off,
                     now: Utc::now(),
                 };
@@ -754,7 +748,6 @@ impl ExternalFixture {
                     &ToolCtx::unbound(&data),
                     &connection,
                     &approvals,
-                    Some(&settings),
                     Some(&recordings),
                     &message,
                 )
@@ -794,8 +787,8 @@ impl ExternalFixture {
         .unwrap_or_else(|_| panic!("expected {expected} pending approvals"))
     }
 
-    async fn memory_count(&self) -> i64 {
-        sqlx::query_scalar::query_scalar("SELECT COUNT(*) FROM memories WHERE source = 'agent'")
+    async fn project_count(&self) -> i64 {
+        sqlx::query_scalar::query_scalar("SELECT COUNT(*) FROM folders WHERE deleted_at IS NULL")
             .fetch_one(&self.notes)
             .await
             .unwrap()
@@ -823,7 +816,7 @@ async fn mcp_external_relay_discovers_protected_tools_without_a_turn() {
     let listed = client.request("tools/list", json!({})).await;
     let names = listed["result"]["tools"].as_array().unwrap();
     assert!(names.iter().any(|tool| tool["name"] == "get_note"));
-    assert!(names.iter().any(|tool| tool["name"] == "save_memory"));
+    assert!(names.iter().any(|tool| tool["name"] == "create_project"));
     assert!(!names.iter().any(|tool| tool["name"] == "get_conversation"));
     assert_eq!(
         client
@@ -847,8 +840,8 @@ async fn mcp_external_relay_discovers_protected_tools_without_a_turn() {
     assert!(missing_turn.contains("turn_required"), "{missing_turn}");
     let invalid = client
         .call(
-            "save_memory",
-            json!({"content":"Fixture","workspace":"/invalid","runId":"internal-run-fixture"}),
+            "create_project",
+            json!({"name":"Fixture","workspace":"/invalid","runId":"internal-run-fixture"}),
         )
         .await
         .unwrap_err();
@@ -857,7 +850,7 @@ async fn mcp_external_relay_discovers_protected_tools_without_a_turn() {
         "{invalid}"
     );
     assert!(fixture.approvals.pending().is_empty());
-    assert_eq!(fixture.memory_count().await, 0);
+    assert_eq!(fixture.project_count().await, 0);
     client.close().await;
     fixture.listener.stop_and_wait().await;
 }
@@ -869,13 +862,13 @@ async fn mcp_external_relay_applies_one_decision_to_one_connection_and_target() 
     let mut second = fixture.connect().await;
     let approve = tokio::spawn(async move {
         let result = first
-            .call("save_memory", json!({"content":"Keep the local fixture"}))
+            .call("create_project", json!({"name":"Keep the local fixture"}))
             .await;
         (first, result)
     });
     let deny = tokio::spawn(async move {
         let result = second
-            .call("save_memory", json!({"content":"Deny the local fixture"}))
+            .call("create_project", json!({"name":"Deny the local fixture"}))
             .await;
         (second, result)
     });
@@ -894,8 +887,8 @@ async fn mcp_external_relay_applies_one_decision_to_one_connection_and_target() 
         .find(|value| value["id"] != allowed["id"])
         .unwrap();
     assert_eq!(allowed["profile"], "default");
-    assert_eq!(allowed["tool"], "save_memory");
-    assert_eq!(fixture.memory_count().await, 0);
+    assert_eq!(allowed["tool"], "create_project");
+    assert_eq!(fixture.project_count().await, 0);
     fixture.decide(blocked, false).unwrap();
     fixture.decide(allowed, true).unwrap();
     assert_eq!(
@@ -906,32 +899,27 @@ async fn mcp_external_relay_applies_one_decision_to_one_connection_and_target() 
     let id = written.unwrap()["id"].as_str().unwrap().to_string();
     let (second, denied) = deny.await.unwrap();
     assert!(denied.unwrap_err().contains("user_denied"));
-    assert_eq!(fixture.memory_count().await, 1);
+    assert_eq!(fixture.project_count().await, 1);
     let delete = tokio::spawn(async move {
-        let result = first.call("forget_memory", json!({"id":id})).await;
+        let result = first
+            .call(
+                "delete_project",
+                json!({"projectId":id,"deleteNotes":false}),
+            )
+            .await;
         (first, result)
     });
     let pending_delete = fixture.pending(1).await.remove(0);
-    assert_eq!(pending_delete["tool"], "forget_memory");
-    assert!(pending_delete["preview"]
-        .as_str()
-        .unwrap()
-        .contains("Permanently delete"));
+    assert_eq!(pending_delete["tool"], "delete_project");
     assert!(pending_delete["preview"]
         .as_str()
         .unwrap()
         .contains("Keep the local fixture"));
-    assert_eq!(fixture.memory_count().await, 1);
+    assert_eq!(fixture.project_count().await, 1);
     fixture.decide(&pending_delete, true).unwrap();
     let (first, result) = delete.await.unwrap();
-    assert_eq!(result.unwrap()["forgotten"], true);
-    assert_eq!(fixture.memory_count().await, 0);
-    let tombstones: i64 =
-        sqlx::query_scalar::query_scalar("SELECT COUNT(*) FROM memory_tombstones")
-            .fetch_one(&fixture.notes)
-            .await
-            .unwrap();
-    assert_eq!(tombstones, 1);
+    assert_eq!(result.unwrap()["deleted"], true);
+    assert_eq!(fixture.project_count().await, 0);
     let session_count: i64 = sqlx::query_scalar::query_scalar("SELECT COUNT(*) FROM agent_runs")
         .fetch_one(&fixture.notes)
         .await
@@ -948,7 +936,7 @@ async fn mcp_external_relay_expiry_disconnect_and_cancellation_revoke_pending_ca
     let mut client = fixture.connect().await;
     let expires = tokio::spawn(async move {
         let expired = client
-            .call("save_memory", json!({"content":"Expires"}))
+            .call("create_project", json!({"name":"Expires"}))
             .await;
         (client, expired)
     });
@@ -959,7 +947,7 @@ async fn mcp_external_relay_expiry_disconnect_and_cancellation_revoke_pending_ca
         .contains("mcp_external_approval_expired"));
     assert!(fixture.decide(&request, true).is_err());
 
-    client.send(json!({"jsonrpc":"2.0","id":300,"method":"tools/call","params":{"name":"save_memory","arguments":{"content":"User cancelled"}}})).await;
+    client.send(json!({"jsonrpc":"2.0","id":300,"method":"tools/call","params":{"name":"create_project","arguments":{"name":"User cancelled"}}})).await;
     let cancel = fixture.pending(1).await.remove(0);
     client
         .send(
@@ -970,7 +958,7 @@ async fn mcp_external_relay_expiry_disconnect_and_cancellation_revoke_pending_ca
     assert!(fixture.decide(&cancel, true).is_err());
 
     for id in 310..314 {
-        client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"save_memory","arguments":{"content":"Disconnected"}}})).await;
+        client.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"create_project","arguments":{"name":"Disconnected"}}})).await;
     }
     let disconnected = fixture.pending(4).await;
     client.close().await;
@@ -978,7 +966,7 @@ async fn mcp_external_relay_expiry_disconnect_and_cancellation_revoke_pending_ca
     for request in disconnected {
         assert!(fixture.decide(&request, true).is_err());
     }
-    assert_eq!(fixture.memory_count().await, 0);
+    assert_eq!(fixture.project_count().await, 0);
     fixture.listener.stop_and_wait().await;
 }
 
@@ -988,7 +976,7 @@ async fn mcp_external_relay_revalidates_approved_write_after_profile_switch_and_
     let mut client = fixture.connect().await;
     let changed = tokio::spawn(async move {
         let result = client
-            .call("save_memory", json!({"content":"Old data partition"}))
+            .call("create_project", json!({"name":"Old data partition"}))
             .await;
         (client, result)
     });
@@ -1000,11 +988,11 @@ async fn mcp_external_relay_revalidates_approved_write_after_profile_switch_and_
     writer.rollback().await.unwrap();
     let (mut client, result) = changed.await.unwrap();
     assert!(result.unwrap_err().contains("mcp_external_scope_changed"));
-    assert_eq!(fixture.memory_count().await, 0);
+    assert_eq!(fixture.project_count().await, 0);
 
     let pending = tokio::spawn(async move {
         let result = client
-            .call("save_memory", json!({"content":"Still pending"}))
+            .call("create_project", json!({"name":"Still pending"}))
             .await;
         (client, result)
     });
@@ -1014,7 +1002,7 @@ async fn mcp_external_relay_revalidates_approved_write_after_profile_switch_and_
     assert!(fixture.decide(&request, true).is_err());
     let (mut client, result) = pending.await.unwrap();
     assert!(result.unwrap_err().contains("mcp_external_scope_changed"));
-    assert_eq!(fixture.memory_count().await, 0);
+    assert_eq!(fixture.project_count().await, 0);
     assert_eq!(
         client
             .call("get_note", json!({"id":"note-other-profile"}))
@@ -1031,21 +1019,27 @@ async fn mcp_external_relay_rejects_a_second_approved_write_against_a_changed_ta
     let fixture = ExternalFixture::new(StdDuration::from_secs(30)).await;
     let mut first = fixture.connect().await;
     let mut second = fixture.connect().await;
-    let memory = Repositories::new(fixture.notes.clone())
-        .create_memory("default", None, "Unchanged fixture", "user")
+    let folder = Repositories::new(fixture.notes.clone())
+        .create_folder("default", "Unchanged fixture", None)
         .await
         .unwrap();
-    let target = memory.id.clone();
+    let target = folder.id.clone();
     let update_first = tokio::spawn(async move {
         let result = first
-            .call("update_memory", json!({"id":target,"content":"Edit one"}))
+            .call(
+                "update_project",
+                json!({"projectId":target,"name":"Edit one"}),
+            )
             .await;
         (first, result)
     });
-    let target = memory.id.clone();
+    let target = folder.id.clone();
     let update_second = tokio::spawn(async move {
         let result = second
-            .call("update_memory", json!({"id":target,"content":"Edit two"}))
+            .call(
+                "update_project",
+                json!({"projectId":target,"name":"Edit two"}),
+            )
             .await;
         (second, result)
     });
@@ -1064,14 +1058,13 @@ async fn mcp_external_relay_rejects_a_second_approved_write_against_a_changed_ta
         (Ok(result), Err(conflict)) | (Err(conflict), Ok(result)) => (result, conflict),
         _ => unreachable!("only one approved mutation can apply"),
     };
-    assert!(conflict.contains("memory_conflict"), "{conflict}");
-    let stored: String =
-        sqlx::query_scalar::query_scalar("SELECT content FROM memories WHERE id = ?")
-            .bind(memory.id)
-            .fetch_one(&fixture.notes)
-            .await
-            .unwrap();
-    assert_eq!(result["content"], stored);
+    assert!(conflict.contains("project_conflict"), "{conflict}");
+    let stored: String = sqlx::query_scalar::query_scalar("SELECT name FROM folders WHERE id = ?")
+        .bind(folder.id)
+        .fetch_one(&fixture.notes)
+        .await
+        .unwrap();
+    assert_eq!(result["name"], stored);
     first.close().await;
     second.close().await;
     fixture.listener.stop_and_wait().await;
@@ -1163,10 +1156,8 @@ async fn mcp_external_relay_refuses_project_cascade_when_only_an_artifact_change
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_external_gateway_uses_an_approved_http_call_without_a_turn() {
+async fn mcp_external_gateway_never_contacts_a_legacy_server() {
     use clovy_lib::agent_mcp::{AgentMcpRepository, McpServerDefinition, McpTransport};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::AsyncReadExt as _;
     use tokio::net::TcpListener;
 
     let fixture = ExternalFixture::new(StdDuration::from_secs(30)).await;
@@ -1178,121 +1169,26 @@ async fn mcp_external_gateway_uses_an_approved_http_call_without_a_turn() {
         .create(&server)
         .await
         .unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let observed = calls.clone();
-    let sessions_closed = Arc::new(AtomicUsize::new(0));
-    let closed = sessions_closed.clone();
-    let endpoint = tokio::spawn(async move {
-        let mut next_session = 0;
-        let mut sessions = std::collections::HashSet::new();
-        while let Ok((stream, _)) = listener.accept().await {
-            let mut stream = BufReader::new(stream);
-            let mut request_line = String::new();
-            stream.read_line(&mut request_line).await.unwrap();
-            let mut length = 0;
-            let mut session = None;
-            loop {
-                let mut line = String::new();
-                if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse().unwrap();
-                    } else if name.eq_ignore_ascii_case("mcp-session-id") {
-                        session = Some(value.trim().to_owned());
-                    }
-                }
-            }
-            if request_line.starts_with("DELETE ") {
-                assert!(sessions.remove(&session.expect("the exact remote session id")));
-                closed.fetch_add(1, Ordering::SeqCst);
-                stream
-                    .get_mut()
-                    .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
-                continue;
-            }
-            let mut bytes = vec![0; length];
-            stream.read_exact(&mut bytes).await.unwrap();
-            let request: Value = serde_json::from_slice(&bytes).unwrap();
-            let mut new_session_header = String::new();
-            let response = match request["method"].as_str() {
-                Some("initialize") => {
-                    next_session += 1;
-                    let id = format!("fixture-{next_session}");
-                    new_session_header = format!("mcp-session-id: {id}\r\n");
-                    sessions.insert(id);
-                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}})
-                }
-                Some("tools/list") => json!({"tools":[{
-                    "name":"apply_marker", "description":"Apply a synthetic marker",
-                    "inputSchema":{"type":"object","properties":{"marker":{"type":"string"}},"required":["marker"],"additionalProperties":false}
-                }]}),
-                Some("tools/call") => {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    json!({"content":[{"type":"text","text":"fixture applied"}]})
-                }
-                _ => Value::Null,
-            };
-            let body = if response.is_null() {
-                String::new()
-            } else {
-                json!({"jsonrpc":"2.0","id":request["id"],"result":response}).to_string()
-            };
-            let status = if body.is_empty() {
-                "202 Accepted"
-            } else {
-                "200 OK"
-            };
-            stream.get_mut().write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{new_session_header}connection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-        }
-    });
     let name = "mcp_externalfixture_apply_marker";
     let mut client = fixture.connect().await;
     let tools = client.request("tools/list", json!({})).await;
-    assert!(tools["result"]["tools"]
+    assert!(!tools["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .any(|item| item["name"] == name));
-    let invalid = client
-        .call(name, json!({"marker":"fixture","workspacePath":"decoy"}))
+    let response = client
+        .request("tools/call", json!({"name":name,"arguments":{}}))
         .await;
-    assert!(invalid
-        .unwrap_err()
-        .contains("agent_tool_arguments_invalid"));
+    assert_eq!(response["error"]["code"], -32602);
     assert!(fixture.approvals.pending().is_empty());
-
-    for approve in [false, true] {
-        let call = tokio::spawn(async move {
-            let result = client.call(name, json!({"marker":"fixture"})).await;
-            (client, result)
-        });
-        let pending = fixture.pending(1).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        fixture.decide(&pending[0], approve).unwrap();
-        let (returned, result) = call.await.unwrap();
-        client = returned;
-        if approve {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            assert!(result.unwrap_err().contains("user_denied"));
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
-        }
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    tokio::time::timeout(StdDuration::from_secs(3), async {
-        while sessions_closed.load(Ordering::SeqCst) < 4 {
-            tokio::time::sleep(StdDuration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("all four external transport scopes close their remote sessions");
+    assert!(
+        tokio::time::timeout(StdDuration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
     client.close().await;
     fixture.listener.stop_and_wait().await;
-    endpoint.abort();
 }
 
 #[path = "support/report_cli.rs"]

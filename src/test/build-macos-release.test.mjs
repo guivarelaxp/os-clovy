@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, expect } from "./script-test.mjs";
 
 const SCRIPT = "scripts/build-macos-release.sh";
 
@@ -33,12 +35,55 @@ const notarization = {
 };
 
 describe("macOS release build plan", () => {
-  it("prepares the Local resource before any Computer use Cargo build", () => {
+  it("prepares the Local resource and checks the universal payload for retired helpers", () => {
     const script = readFileSync(SCRIPT, "utf8");
     const local = script.indexOf("pnpm local-transcriber:prepare -- --release");
-    const computerUse = script.indexOf("pnpm computer-use:prepare");
+    const build = script.indexOf("pnpm tauri build");
+    expect(script).not.toMatch(/browser:prepare|computer-use:prepare|prepare-agent-browser/);
+    const guard = script.slice(
+      script.indexOf('retired_payload="$(find "$app/Contents"'),
+      script.indexOf("codesign --verify --deep"),
+    );
+    for (const name of [
+      "agent-browser",
+      "agent-desktop",
+      "computer-use",
+      "Computer Use",
+      "agent-skills",
+    ])
+      expect(guard).toContain(name);
     expect(local).toBeGreaterThanOrEqual(0);
-    expect(local).toBeLessThan(computerUse);
+    expect(local).toBeLessThan(build);
+  });
+
+  it("accepts the current bundle and rejects each retired payload anywhere in Contents", () => {
+    const script = readFileSync(SCRIPT, "utf8");
+    const guard = script.slice(
+      script.indexOf('retired_payload="$(find'),
+      script.indexOf("codesign --verify --deep"),
+    );
+    const app = mkdtempSync(join(tmpdir(), "clovy-mac-guard-"));
+    const run = () => spawnSync("bash", ["-ec", guard], { env: { ...process.env, app } }).status;
+    try {
+      mkdirSync(join(app, "Contents/Resources/native/bin"), { recursive: true });
+      mkdirSync(join(app, "Contents/MacOS"));
+      writeFileSync(join(app, "Contents/Resources/native/bin/clovy-mcp"), "relay");
+      expect(run()).toBe(0);
+      for (const name of [
+        "MacOS/clovy-computer-use-driver",
+        "Resources/agent-browser",
+        "Resources/Agent-Desktop",
+        "Resources/native/agent-skills",
+        "Resources/native/Clovy Computer Use.app",
+      ]) {
+        const file = join(app, "Contents", name);
+        writeFileSync(file, "fixture");
+        expect(run()).toBe(1);
+        rmSync(file);
+      }
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
   });
 
   it("signs ad hoc and skips notarization without Apple variables", () => {
@@ -115,9 +160,5 @@ describe("macOS release build plan", () => {
     expect(script).toContain("CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none");
     expect(script).toContain("src-tauri/tauri.release.conf.json");
     expect(script).toContain("clovy-signing.keychain-db");
-    // An ad hoc release cannot carry the Developer ID the helper check expects.
-    expect(script).toContain("computer_use_self_test_args+=(--adhoc)");
-    const selfTest = readFileSync("scripts/computer-use-release-self-test.sh", "utf8");
-    expect(selfTest).toContain("args+=(--require-release-profile)");
   });
 });

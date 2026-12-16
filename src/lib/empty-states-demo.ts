@@ -1,6 +1,5 @@
 // Dev-only console driver for empty states: window.__emptyStates() toggles
-// every list view (Agents, Routines, Projects, Notes, Dictation, the sidebar
-// agent section) into its "nothing here yet" rendering regardless of real
+// every list view (Projects, Notes, Dictation, the sidebar) into its "nothing here yet" rendering regardless of real
 // data, so empty states can be inspected and designed without wiping local
 // data. __emptyStates(false) — or calling it again — flips back.
 //

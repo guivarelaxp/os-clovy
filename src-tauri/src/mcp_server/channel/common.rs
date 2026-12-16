@@ -67,11 +67,6 @@ impl ExternalConnection {
         !*self.closed.borrow() && self.closed.has_changed().is_ok()
     }
 
-    pub(crate) async fn peer_closed(&self) {
-        let mut closed = self.closed.clone();
-        let _ = closed.wait_for(|closed| *closed).await;
-    }
-
     pub(crate) async fn closed(&self) {
         let mut closed = self.closed.clone();
         let mut cancelled = self.cancelled.clone();

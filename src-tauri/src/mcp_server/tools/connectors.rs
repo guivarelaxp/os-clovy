@@ -414,12 +414,7 @@ impl<D: ConnectorDriver> ToolGroup for ConnectorTools<D> {
                     let catalog = self.driver.catalog(ctx).await?;
                     let mut visible = Vec::new();
                     for tool in catalog {
-                        let Some(name) = tool["name"].as_str() else {
-                            continue;
-                        };
-                        if super::routine_tool_allowed(&ctx.data.notes, bound(ctx)?, name).await? {
-                            visible.push(descriptor(&tool));
-                        }
+                        visible.push(descriptor(&tool));
                     }
                     Ok(visible)
                 })
@@ -437,7 +432,7 @@ impl<D: ConnectorDriver> ToolGroup for ConnectorTools<D> {
         args: &'a Value,
     ) -> BoxFuture<'a, Result<Value, AppError>> {
         Box::pin(async move {
-            let binding = bound(ctx)?;
+            bound(ctx)?;
             let notion = if name.starts_with("notion-") {
                 match notion::runtime_name_to_provider(name) {
                     Some((_, true)) => Some(BrokerAction::prepare(name, args)?),
@@ -470,12 +465,6 @@ impl<D: ConnectorDriver> ToolGroup for ConnectorTools<D> {
             } else {
                 None
             };
-            if !super::routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-                return Err(AppError::new(
-                    "routine_tool_not_enabled",
-                    "This tool is not enabled for the routine.",
-                ));
-            }
             ensure_active(ctx).await?;
             self.driver
                 .invoke(

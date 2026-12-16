@@ -6,38 +6,14 @@ import { Sidebar } from "../components/sidebar/Sidebar";
 import { LEGACY_NOTE_DND_MIME, NOTE_DND_MIME } from "../lib/dnd";
 import type { FolderDto, NoteListItemDto } from "../lib/tauri";
 
-const mocks = vi.hoisted(() => ({
-  listMemories: vi.fn(),
-  memorySettings: vi.fn(),
-  setFolderInstructions: vi.fn(),
-  setFolderMemoryDisabled: vi.fn(),
-  updateMemory: vi.fn(),
-  deleteMemory: vi.fn(),
-}));
-
-vi.mock("../lib/tauri", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/tauri")>();
-
-  return {
-    ...actual,
-    listMemories: mocks.listMemories,
-    memorySettings: mocks.memorySettings,
-    setFolderInstructions: mocks.setFolderInstructions,
-    setFolderMemoryDisabled: mocks.setFolderMemoryDisabled,
-    updateMemory: mocks.updateMemory,
-    deleteMemory: mocks.deleteMemory,
-  };
-});
-
 const now = "2026-05-19T10:00:00Z";
 
 const folders: FolderDto[] = [
-  { id: "folder-1", name: "Ideas", memoryDisabled: false, createdAt: now, updatedAt: now },
+  { id: "folder-1", name: "Ideas", createdAt: now, updatedAt: now },
   {
     id: "folder-2",
     name: "Work",
     description: "Client projects in flight",
-    memoryDisabled: false,
     createdAt: now,
     updatedAt: now,
   },
@@ -93,55 +69,22 @@ function baseProps() {
   return {
     folders,
     notes,
-    sessions: [],
-    sessionFolderIds: {},
     selectedFolderId: undefined as string | undefined,
     onSelectFolder: vi.fn(),
     onCreateFolder: vi.fn(),
     onRenameFolder: vi.fn(),
-    onFolderUpdated: vi.fn(),
     onDeleteFolder: vi.fn(),
     onCreateNote: vi.fn(),
-    onCreateSession: vi.fn(),
     onSelectNote: vi.fn(),
     onAssignNoteToFolder: vi.fn(async () => undefined),
     onRemoveNoteFromFolder: vi.fn(),
     onOpenMoveDialog: vi.fn(),
     onDeleteNote: vi.fn(),
-    onSelectSession: vi.fn(),
-    onAssignSessionToFolder: vi.fn(async () => undefined),
-    onRemoveSessionFromFolder: vi.fn(),
-    onOpenSessionMoveDialog: vi.fn(),
-    onManageProjectMemory: vi.fn(),
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-
-  mocks.listMemories.mockResolvedValue([]);
-  mocks.memorySettings.mockResolvedValue({ enabled: true });
-  mocks.setFolderInstructions.mockImplementation(
-    async (folderId: string, instructions?: string) => {
-      const folder = folders.find((candidate) => candidate.id === folderId);
-      if (!folder) throw new Error("Missing test folder");
-      return { ...folder, instructions };
-    },
-  );
-  mocks.setFolderMemoryDisabled.mockImplementation(async (folderId: string, disabled: boolean) => {
-    const folder = folders.find((candidate) => candidate.id === folderId);
-    if (!folder) throw new Error("Missing test folder");
-    return { ...folder, memoryDisabled: disabled };
-  });
-  mocks.updateMemory.mockImplementation(async (id: string, content: string) => ({
-    id,
-    content,
-    folderId: "folder-2",
-    source: "user",
-    createdAt: now,
-    updatedAt: now,
-  }));
-  mocks.deleteMemory.mockResolvedValue(undefined);
 });
 
 describe("Sidebar primary navigation", () => {
@@ -157,6 +100,7 @@ describe("Sidebar primary navigation", () => {
       />,
     );
 
+    expect(screen.queryByRole("button", { name: "Routines" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Folders/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Meeting notes" }));
     expect(onChangeView).toHaveBeenCalledWith("notes");
@@ -345,10 +289,20 @@ describe("Sidebar primary navigation", () => {
 });
 
 describe("FoldersWorkspace — list view", () => {
+  it("keeps imported projects as note folders without a legacy workspace path", () => {
+    const legacy = folders.map((folder) => ({ ...folder, localPath: "/legacy/workspace" }));
+    const props = { ...baseProps(), folders: legacy };
+    const { rerender } = render(<FoldersWorkspace {...props} />);
+    expect(screen.queryAllByText("/legacy/workspace")).toHaveLength(0);
+    rerender(<FoldersWorkspace {...props} selectedFolderId={legacy[0].id} />);
+    expect(screen.queryByText("/legacy/workspace")).toBeNull();
+  });
+
   it("renders folder cards without a virtual all-notes folder", () => {
     render(<FoldersWorkspace {...baseProps()} />);
 
     expect(screen.getByRole("heading", { name: "Projects" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Claude|Import/ })).toBeNull();
     expect(screen.queryByText("All notes")).toBeNull();
     // No virtual "Notes" card — the side nav already lists all notes.
     expect(screen.queryByRole("button", { name: /^Notes/ })).toBeNull();
@@ -541,8 +495,8 @@ describe("FoldersWorkspace — detail view", () => {
     const props = baseProps();
     render(<FoldersWorkspace {...props} selectedFolderId="folder-1" />);
 
-    // The empty surface is visual-only — no helper text — just the
-    // primary action and "Add existing note" when other notes exist.
+    expect(screen.queryByText(/follow instructions|remember details/i)).toBeNull();
+    expect(screen.getByText(/edit the name and description/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^New meeting note$/ }));
     expect(props.onCreateNote).toHaveBeenCalledWith("folder-1");
   });
@@ -567,108 +521,21 @@ describe("FoldersWorkspace — detail view", () => {
     expect(props.onRemoveNoteFromFolder).toHaveBeenCalledWith("note-1", "folder-2");
   });
 
-  it("prefills the instructions field in Project settings from the folder", async () => {
-    const user = userEvent.setup();
-    render(
-      <FoldersWorkspace
-        {...baseProps()}
-        folders={[{ ...folders[1], instructions: "Answer in French" }]}
-        selectedFolderId="folder-2"
-      />,
-    );
-
-    // Instructions live in Project settings, not on the surface.
-    expect(screen.queryByRole("button", { name: /^Instructions/ })).toBeNull();
-
-    await openProjectSettings(user, "Work");
-    const dialog = screen.getByRole("dialog", { name: "Project settings" });
-    expect(within(dialog).getByRole("textbox", { name: "Project instructions" })).toHaveValue(
-      "Answer in French",
-    );
-  });
-
-  it("saves project instructions from Project settings", async () => {
+  it("edits only the project name and description", async () => {
     const user = userEvent.setup();
     const props = baseProps();
     render(<FoldersWorkspace {...props} selectedFolderId="folder-2" />);
-
     await openProjectSettings(user, "Work");
     const dialog = screen.getByRole("dialog", { name: "Project settings" });
-    await user.type(
-      within(dialog).getByRole("textbox", { name: "Project instructions" }),
-      "Keep answers concise",
-    );
+    expect(dialog).not.toHaveTextContent(/instructions|memory/i);
+    const fields = within(dialog).getAllByRole("textbox");
+    expect(fields).toHaveLength(2);
+    await user.clear(fields[0]);
+    await user.type(fields[0], "Updates");
+    await user.clear(fields[1]);
+    await user.type(fields[1], "Weekly notes");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
-
-    await waitFor(() =>
-      expect(mocks.setFolderInstructions).toHaveBeenCalledWith("folder-2", "Keep answers concise"),
-    );
-    expect(props.onFolderUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ instructions: "Keep answers concise" }),
-    );
-  });
-
-  it("disables Save when instructions exceed the 4000 character limit", async () => {
-    const user = userEvent.setup();
-    render(<FoldersWorkspace {...baseProps()} selectedFolderId="folder-2" />);
-
-    await openProjectSettings(user, "Work");
-    const dialog = screen.getByRole("dialog", { name: "Project settings" });
-    const textarea = within(dialog).getByRole("textbox", { name: "Project instructions" });
-    fireEvent.change(textarea, { target: { value: "x".repeat(4_001) } });
-
-    expect(within(dialog).getByText("4001 / 4000 characters")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
-  });
-
-  it("shows a memory count + toggle and deep-links to the manager from Project settings", async () => {
-    mocks.listMemories.mockResolvedValueOnce([
-      {
-        id: "memory-1",
-        folderId: "folder-2",
-        content: "The launch is Friday",
-        source: "agent",
-        createdAt: now,
-        updatedAt: now,
-      },
-    ]);
-    const user = userEvent.setup();
-    const props = baseProps();
-    render(<FoldersWorkspace {...props} selectedFolderId="folder-2" />);
-
-    await openProjectSettings(user, "Work");
-    const dialog = screen.getByRole("dialog", { name: "Project settings" });
-
-    // Memory is a count + link here, not an inline list.
-    expect(await within(dialog).findByText("1 memory saved")).toBeInTheDocument();
-    expect(within(dialog).queryByText("The launch is Friday")).toBeNull();
-
-    await user.click(
-      within(dialog).getByRole("switch", { name: "Remember things in this project" }),
-    );
-    expect(mocks.setFolderMemoryDisabled).toHaveBeenCalledWith("folder-2", true);
-    expect(props.onFolderUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ memoryDisabled: true }),
-    );
-
-    // "Manage memories" hands off to the full manager, scoped to this project.
-    await user.click(within(dialog).getByRole("button", { name: "Manage memories" }));
-    expect(props.onManageProjectMemory).toHaveBeenCalledWith("folder-2");
-  });
-
-  it("shows global memory off and disables the project toggle in Project settings", async () => {
-    mocks.memorySettings.mockResolvedValueOnce({ enabled: false });
-    const user = userEvent.setup();
-    render(<FoldersWorkspace {...baseProps()} selectedFolderId="folder-2" />);
-
-    await openProjectSettings(user, "Work");
-    const dialog = screen.getByRole("dialog", { name: "Project settings" });
-    expect(
-      await within(dialog).findByText("Memory is turned off in Settings > Memory."),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).getByRole("switch", { name: "Remember things in this project" }),
-    ).toBeDisabled();
+    expect(props.onRenameFolder).toHaveBeenCalledWith("folder-2", "Updates", "Weekly notes");
   });
 });
 

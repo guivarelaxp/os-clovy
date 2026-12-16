@@ -73,16 +73,11 @@ export default defineMessages({
     "settings.tabs.dictation": "Dictation",
     "settings.tabs.audio": "Audio",
     "settings.tabs.models": "Models",
-    "settings.tabs.memory": "Memory",
     "settings.tabs.connectors": "Plugins",
     "settings.tabs.about": "About",
     "settings.page.description": "Manage audio, dictation, AI models, and agent capabilities.",
     "settings.page.navAria": "Settings sections",
     "settings.general.blurb": "Everyday Clovy preferences.",
-    "settings.routineSounds.title": "Routine sounds",
-    "settings.routineSounds.description":
-      "Play a sound when a routine finishes or needs attention.",
-    "settings.routineSounds.aria": "Play routine sounds",
     "settings.updates.title": "Updates",
     "settings.updates.description":
       "Clovy looks for a new version each time it opens and asks before installing it.",
@@ -226,16 +221,6 @@ export default defineMessages({
     "settings.about.replayOnboarding": "Replay onboarding",
     "settings.about.replayOnboardingDescription":
       "Dev only. Forget that onboarding finished and reload into the first-run wizard.",
-
-    "settings.experiments.unlocked": "Experiments are unlocked",
-    "settings.experiments.title": "Experiments",
-    "settings.experiments.description":
-      "Runtime overrides for features that ship dark. They apply to this install only.",
-    "settings.experiments.hide": "Hide again",
-    "settings.experiments.browserUse": "Browser use",
-    "settings.experiments.browserUseDescription":
-      "Enable Browser use on this install while the public feature remains off. Turning it off applies fully after Clovy restarts.",
-    "settings.experiments.browserUseAria": "Enable experimental Browser use",
 
     "settings.startup.hideDock": "Hide from Dock",
     "settings.startup.hideDockDescription": "Hide the Dock icon when the main window is closed.",
@@ -397,16 +382,11 @@ export default defineMessages({
     "settings.tabs.dictation": "Ditado",
     "settings.tabs.audio": "Áudio",
     "settings.tabs.models": "Modelos",
-    "settings.tabs.memory": "Memória",
     "settings.tabs.connectors": "Plugins",
     "settings.tabs.about": "Sobre",
     "settings.page.description": "Gerencie áudio, ditado, modelos de IA e recursos do agente.",
     "settings.page.navAria": "Seções das configurações",
     "settings.general.blurb": "As preferências do dia a dia do Clovy.",
-    "settings.routineSounds.title": "Sons das rotinas",
-    "settings.routineSounds.description":
-      "Toca um som quando uma rotina termina ou precisa de atenção.",
-    "settings.routineSounds.aria": "Reproduzir sons das rotinas",
     "settings.updates.title": "Atualizações",
     "settings.updates.description":
       "O Clovy procura uma versão nova sempre que abre e pergunta antes de instalar.",
@@ -557,16 +537,6 @@ export default defineMessages({
     "settings.about.replayOnboarding": "Repetir a introdução",
     "settings.about.replayOnboardingDescription":
       "Só em desenvolvimento. Esquece que a introdução foi concluída e recarrega no assistente inicial.",
-
-    "settings.experiments.unlocked": "Experimentos desbloqueados",
-    "settings.experiments.title": "Experimentos",
-    "settings.experiments.description":
-      "Substituições em tempo de execução para recursos lançados ocultos. Valem só para esta instalação.",
-    "settings.experiments.hide": "Ocultar de novo",
-    "settings.experiments.browserUse": "Uso do navegador",
-    "settings.experiments.browserUseDescription":
-      "Ativa o uso do navegador nesta instalação enquanto o recurso público continua desativado. Desativar só tem efeito completo depois que o Clovy reiniciar.",
-    "settings.experiments.browserUseAria": "Ativar o uso do navegador experimental",
 
     "settings.startup.hideDock": "Ocultar do Dock",
     "settings.startup.hideDockDescription":

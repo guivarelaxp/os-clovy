@@ -1,10 +1,9 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSettings } from "../components/settings/AppSettings";
 import type { SettingsTab } from "../components/settings/settings-config";
 import { applyInterfaceLocale } from "../i18n/locale";
-import { AGENT_SOUNDS_ENABLED_KEY } from "../lib/agent-sound-settings";
 import { representativeConnectorPolicy } from "./fixtures/connector-policy";
 
 // An older profile/backend can still contain media settings. Opening Models
@@ -55,22 +54,7 @@ const invokeMock = vi.fn(async (command: string, args?: { request?: { mode?: str
       ];
     case "connectors_policy":
       return representativeConnectorPolicy();
-    case "list_agent_mcp_servers":
-      return [
-        {
-          id: "fixture-mcp",
-          name: "Tasks",
-          enabled: true,
-          transport: "stdio",
-          command: "node",
-          args: [],
-          toolVisibility: { include: [], exclude: [] },
-          safety: { requiresApproval: true, allowSandboxed: true, approvalTools: [] },
-          metadata: {},
-        },
-      ];
     case "llm_detect_clis":
-    case "list_agent_skills":
       return [];
     default:
       throw new Error(`Unavailable test command: ${command}`);
@@ -108,48 +92,31 @@ describe("settings after the internal chat retirement", () => {
 
   afterEach(() => {
     cleanup();
-    localStorage.removeItem(AGENT_SOUNDS_ENABLED_KEY);
     applyInterfaceLocale("en");
   });
 
-  it("opens General for an old Agent destination", () => {
-    renderSettings("agent" as SettingsTab);
+  it.each(["agent", "memory", "skills"])("opens General for an old %s destination", (target) => {
+    renderSettings(target as SettingsTab);
+    expect(screen.queryByText(/routine sounds/i)).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Memory" })).toBeNull();
     expect(screen.getByRole("heading", { name: "General" })).toBeInTheDocument();
     expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "settings-panel-general");
     expect(screen.queryByRole("heading", { name: "Agent" })).not.toBeInTheDocument();
   });
 
-  it("keeps connected Plugins and custom MCP controls reachable without Agent navigation", async () => {
+  it("keeps only native connectors in Plugins", async () => {
     const user = userEvent.setup();
     renderSettings();
     expect(screen.queryByRole("tab", { name: "Agent" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Plugins" }));
     expect(await screen.findByRole("button", { name: "Disconnect Notion" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Add server" })).toBeEnabled();
-    expect(screen.getByRole("heading", { name: "Skills" })).toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "Configure Tasks" }));
-    const dialog = screen.getByRole("dialog", { name: "Configure Tasks" });
+    expect(screen.queryByRole("button", { name: "Add server" })).toBeNull();
     expect(
-      within(dialog).getByRole("switch", { name: "Require approval for every tool" }),
-    ).toBeChecked();
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain(
-      "update_agent_mcp_server",
+      screen.queryByText(/Skills|Custom servers|Advanced|Computer use|Browser use/),
+    ).toBeNull();
+    expect(invokeMock.mock.calls.flat().join(" ")).not.toMatch(
+      /list_agent_skills|list_agent_mcp_servers/,
     );
-  });
-
-  it("keeps the previous sound preference and persists a change in General", async () => {
-    localStorage.setItem(AGENT_SOUNDS_ENABLED_KEY, "false");
-    const user = userEvent.setup();
-    const view = renderSettings("general");
-    const sound = screen.getByRole("switch", { name: "Play routine sounds" });
-    expect(sound).not.toBeChecked();
-    await user.click(sound);
-    expect(sound).toBeChecked();
-    expect(localStorage.getItem(AGENT_SOUNDS_ENABLED_KEY)).toBe("true");
-    view.unmount();
-    renderSettings("general");
-    expect(screen.getByRole("switch", { name: "Play routine sounds" })).toBeChecked();
   });
 
   it("does not offer media models or load their catalogs from older settings", async () => {
@@ -174,10 +141,10 @@ describe("settings after the internal chat retirement", () => {
     expect(screen.queryByRole("combobox", { name: "Default agent CLI" })).not.toBeInTheDocument();
   });
 
-  it("recovers the retired destination and labels routine sounds in Portuguese", () => {
+  it("recovers the retired destination without routine sounds in Portuguese", () => {
     applyInterfaceLocale("pt-BR");
     renderSettings("agent" as SettingsTab);
     expect(screen.getByRole("heading", { name: "Geral" })).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Reproduzir sons das rotinas" })).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "Reproduzir sons das rotinas" })).toBeNull();
   });
 });

@@ -194,8 +194,7 @@ cd "$ROOT_DIR"
 # Build the nested helper for the same universal target as the Tauri app before
 # the generic before-build hook runs. The preparation stamp lets that hook reuse
 # the universal release helper instead of replacing it with the runner's slice.
-computer_use_target="universal-apple-darwin"
-computer_use_prepare_args=(--release --target "$computer_use_target")
+release_target="universal-apple-darwin"
 tauri_build_args=()
 build_args=("$@")
 for ((index = 0; index < ${#build_args[@]}; index += 1)); do
@@ -206,8 +205,8 @@ for ((index = 0; index < ${#build_args[@]}; index += 1)); do
       exit 2
     fi
     requested_target="${build_args[$((index + 1))]}"
-    if [[ "$requested_target" != "$computer_use_target" ]]; then
-      echo "macOS releases require --target $computer_use_target, got $requested_target." >&2
+    if [[ "$requested_target" != "$release_target" ]]; then
+      echo "macOS releases require --target $release_target, got $requested_target." >&2
       exit 2
     fi
     ((index += 1))
@@ -215,8 +214,8 @@ for ((index = 0; index < ${#build_args[@]}; index += 1)); do
   fi
   if [[ "$argument" == --target=* ]]; then
     requested_target="${argument#--target=}"
-    if [[ "$requested_target" != "$computer_use_target" ]]; then
-      echo "macOS releases require --target $computer_use_target, got $requested_target." >&2
+    if [[ "$requested_target" != "$release_target" ]]; then
+      echo "macOS releases require --target $release_target, got $requested_target." >&2
       exit 2
     fi
     continue
@@ -230,28 +229,12 @@ if [[ "$updater" == "on" ]]; then
   tauri_build_args+=(--config src-tauri/tauri.release.conf.json)
 fi
 # Cargo validates every bundled helper resource before the Tauri build hook.
-pnpm browser:prepare -- --release --target "$computer_use_target"
 pnpm local-transcriber:prepare -- --release
-pnpm computer-use:prepare -- "${computer_use_prepare_args[@]}"
 # Trailing args after `--` reach the cargo runner; --locked keeps the
 # release build from re-resolving past Cargo.lock (spec/package-install-security.md).
-pnpm tauri build --bundles app,dmg --target "$computer_use_target" "${tauri_build_args[@]}" -- --locked
+pnpm tauri build --bundles app,dmg --target "$release_target" "${tauri_build_args[@]}" -- --locked
 
 # Validate the copy inside the signed app, not the pre-bundle staging resource.
-# Hosted staging runners run the deterministic contract gate; a pre-granted
-# desktop release runner can opt into the live TCC/capture/background-action
-# fixture with CLOVY_COMPUTER_USE_LIVE_SELF_TEST=1.
-computer_use_self_test_args=()
-if [[ -n "$computer_use_target" ]]; then
-  computer_use_self_test_args+=(--target "$computer_use_target")
-fi
-if [[ "${CLOVY_COMPUTER_USE_LIVE_SELF_TEST:-0}" == "1" ]]; then
-  computer_use_self_test_args+=(--live)
-fi
-if [[ "$signing" == "adhoc" ]]; then
-  computer_use_self_test_args+=(--adhoc)
-fi
-./scripts/computer-use-release-self-test.sh "${computer_use_self_test_args[@]}"
 
 shopt -s nullglob
 apps=(
@@ -263,10 +246,11 @@ if [[ "${#apps[@]}" -ne 1 ]]; then
   exit 1
 fi
 app="${apps[0]}"
-node scripts/prepare-agent-browser.mjs --release --check --target "$computer_use_target" \
-  --resource-root "$app/Contents/Resources/native/agent-browser"
-if find "$app/Contents/Resources" \( -iname '*hermes*' -o -iname 'python.exe' -o -iname 'python3' \) -print -quit | grep -q .; then
-  echo "The app still contains a Hermes or Python payload." >&2
+retired_payload="$(find "$app/Contents" \( -iname '*hermes*' -o -iname 'python.exe' -o -iname 'python3' \
+  -o -iname '*agent-browser*' -o -iname '*computer-use*' -o -iname '*Computer Use*' \
+  -o -iname '*agent-desktop*' -o -iname '*agent-skills*' \) -print -quit)"
+if [[ -n "$retired_payload" ]]; then
+  echo "The app still contains a retired helper or resource." >&2
   exit 1
 fi
 codesign --verify --deep --strict --verbose=2 "$app"

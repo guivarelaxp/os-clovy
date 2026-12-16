@@ -5,7 +5,7 @@ export default defineMessages({
     "mcpServer.tab": "MCP",
     "mcpServer.heading": "Clovy MCP server",
     "mcpServer.description":
-      "Connect local clients to your notes, dictations, memories, and activity. Protected actions require approval in Clovy.",
+      "Connect local clients to your notes, dictations, and activity. Protected actions require approval in Clovy.",
     "mcpServer.approvals.heading": "External approvals",
     "mcpServer.approvals.indicator": {
       one: "{count} MCP approval",
@@ -44,7 +44,7 @@ export default defineMessages({
     "mcpServer.tab": "MCP",
     "mcpServer.heading": "Servidor MCP do Clovy",
     "mcpServer.description":
-      "Conecte clientes locais às suas notas, ditados, memórias e atividade. Ações protegidas exigem aprovação no Clovy.",
+      "Conecte clientes locais às suas notas, ditados e atividade. Ações protegidas exigem aprovação no Clovy.",
     "mcpServer.approvals.heading": "Aprovações externas",
     "mcpServer.approvals.indicator": {
       one: "{count} aprovação MCP",

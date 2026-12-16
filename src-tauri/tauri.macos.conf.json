@@ -3,7 +3,7 @@
   "build": {
     "runner": "../scripts/cargo-clovy-runner.sh",
     "beforeBundleCommand": "bash src-tauri/bundle-clovy-mcp.sh",
-    "beforeBuildCommand": "pnpm run browser:prepare -- --release && pnpm run local-transcriber:prepare -- --release && pnpm run computer-use:prepare -- --build-hook && pnpm run build"
+    "beforeBuildCommand": "pnpm run local-transcriber:prepare -- --release && pnpm run build"
   },
   "bundle": {
     "targets": [
@@ -15,9 +15,6 @@
       "../.tauri-helper/Clovy Audio Capture.app": "native/bin/Clovy Audio Capture.app",
       "../.tauri-helper/Clovy Dictation Helper.app": "native/bin/Clovy Dictation Helper.app",
       "../.tauri-helper/clovy-mcp": "native/bin/clovy-mcp",
-      "../.tauri-helper/Clovy Computer Use Driver.app": "native/bin/Clovy Computer Use Driver.app",
-      "../resources/agent-browser": null,
-      "resources/agent-skills": "native/agent-skills",
       "../.tauri-helper/Clovy Local Transcriber.app": "native/bin/Clovy Local Transcriber.app"
     },
     "macOS": {
@@ -25,9 +22,6 @@
       "entitlements": "Entitlements.plist",
       "exceptionDomain": "",
       "frameworks": [],
-      "files": {
-        "Resources/native/agent-browser": "../resources/agent-browser"
-      },
       "infoPlist": "Info.plist",
       "minimumSystemVersion": "14.0"
     }

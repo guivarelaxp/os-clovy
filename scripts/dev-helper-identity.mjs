@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-export function computerUseBundleIdentifier({ baseIdentifier, profile, worktreeRoot }) {
+export function devHelperBundleIdentifier({ baseIdentifier, profile, worktreeRoot }) {
   if (profile === "release") return baseIdentifier;
   if (profile !== "debug") {
-    throw new Error(`Unsupported Computer use helper profile: ${profile}`);
+    throw new Error(`Unsupported helper profile: ${profile}`);
   }
-  return `${baseIdentifier}.dev.${computerUseWorktreeKey(worktreeRoot)}`;
+  return `${baseIdentifier}.dev.${devHelperWorktreeKey(worktreeRoot)}`;
 }
 
-export function computerUseWorktreeKey(worktreeRoot) {
+export function devHelperWorktreeKey(worktreeRoot) {
   const normalized = path.resolve(worktreeRoot);
   const digest = createHash("sha256").update(normalized).digest("hex").slice(0, 12);
   return `w${digest}`;

@@ -32,25 +32,6 @@ impl ToolGroup for ConversationMutations {
             json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false,"destructiveHint":*name=="delete_conversation"}})
         }).collect()
     }
-    fn catalog<'a>(&'a self, ctx: &'a ToolCtx<'a>) -> BoxFuture<'a, Vec<Value>> {
-        Box::pin(async move {
-            let Some(binding) = ctx.binding else {
-                return vec![];
-            };
-            let mut result = vec![];
-            for tool in self.descriptors(ctx) {
-                if let Some(name) = tool["name"].as_str() {
-                    if super::routine_tool_allowed(&ctx.data.notes, binding, name)
-                        .await
-                        .unwrap_or(false)
-                    {
-                        result.push(tool);
-                    }
-                }
-            }
-            result
-        })
-    }
     fn call<'a>(
         &'a self,
         ctx: &'a ToolCtx<'a>,
@@ -65,12 +46,6 @@ async fn mutate(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value, Ap
     let binding = ctx
         .binding
         .ok_or_else(|| AppError::new("turn_required", "A bound turn is required."))?;
-    if !super::routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-        return Err(AppError::new(
-            "routine_tool_not_enabled",
-            "This tool is not enabled for the routine.",
-        ));
-    }
     let object = args.as_object().ok_or_else(|| {
         AppError::new(
             "agent_tool_arguments_invalid",
@@ -197,12 +172,6 @@ async fn mutate(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value, Ap
         .await
         .map_err(|e| AppError::new(e.code(), e.message()))?;
     ctx.revalidate().await?;
-    if !super::routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-        return Err(AppError::new(
-            "routine_tool_not_enabled",
-            "This tool is not enabled for the routine.",
-        ));
-    }
     if let Some(run_id) = cancel_run {
         return crate::agent_sessions::api::cancel_conversation_run_in_profile(
             ctx.app.ok_or_else(|| {

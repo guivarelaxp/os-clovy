@@ -1,7 +1,10 @@
 //! OAuth protocol helpers shared by the desktop registry and isolated HTTP fixtures.
 //! No keychain, Tauri, CLI identity, browser profile, or account state lives here.
 use super::AgentMcpError;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Serialize;
+#[cfg(test)]
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -9,6 +12,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub(super) const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) const OAUTH_EXPIRY_BUFFER_SECS: i64 = 60;
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub(super) struct OAuthResourceMetadata {
     pub(super) resource: String,
@@ -18,6 +22,7 @@ pub(super) struct OAuthResourceMetadata {
     pub(super) scopes_supported: Vec<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub(super) struct OAuthAuthorizationServerMetadata {
     pub(super) issuer: String,
@@ -41,12 +46,14 @@ pub(super) struct OAuthAuthorizationServerMetadata {
 
 // Omission permits the standard default; a present null or malformed value is
 // not an omitted metadata member and must not silently select that default.
+#[cfg(test)]
 fn oauth_optional_string_list<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<String>>, D::Error> {
     Vec::<String>::deserialize(deserializer).map(Some)
 }
 
+#[cfg(test)]
 #[derive(Debug, Serialize)]
 pub(super) struct OAuthRegistrationRequest<'a> {
     client_name: &'a str,
@@ -56,6 +63,7 @@ pub(super) struct OAuthRegistrationRequest<'a> {
     token_endpoint_auth_method: &'a str,
 }
 
+#[cfg(test)]
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 pub(super) struct OAuthRegistrationResponse {
     pub(super) client_id: String,
@@ -126,10 +134,12 @@ fn oauth_transport_error(error: reqwest::Error) -> AgentMcpError {
 
 /// This override belongs to the exact official MCP resource, never to model
 /// input or an arbitrary metadata field. Both issuer and endpoints are checked.
+#[cfg(test)]
 fn is_vercel_mcp(resource: &reqwest::Url) -> bool {
     resource.as_str() == "https://mcp.vercel.com/"
 }
 
+#[cfg(test)]
 fn validate_oauth_resource(
     requested: &reqwest::Url,
     metadata: &OAuthResourceMetadata,
@@ -143,6 +153,7 @@ fn validate_oauth_resource(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn oauth_metadata_urls(
     resource: &reqwest::Url,
     issuer: &reqwest::Url,
@@ -158,6 +169,7 @@ pub(super) fn oauth_metadata_urls(
     authorization_server_metadata_urls(issuer)
 }
 
+#[cfg(test)]
 pub(super) fn validate_oauth_metadata(
     resource: &reqwest::Url,
     issuer: &reqwest::Url,
@@ -252,6 +264,7 @@ async fn provider_error(response: reqwest::Response) -> AgentMcpError {
     AgentMcpError::OauthProviderRejected(code)
 }
 
+#[cfg(test)]
 pub(super) fn protected_resource_metadata_urls(
     resource: &reqwest::Url,
 ) -> Result<Vec<reqwest::Url>, AgentMcpError> {
@@ -278,6 +291,7 @@ pub(super) fn protected_resource_metadata_urls(
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn authorization_server_metadata_urls(
     issuer: &reqwest::Url,
 ) -> Result<Vec<reqwest::Url>, AgentMcpError> {
@@ -305,6 +319,7 @@ pub(super) fn authorization_server_metadata_urls(
     .collect()
 }
 
+#[cfg(test)]
 pub(super) async fn get_first_oauth_metadata<T: for<'de> Deserialize<'de>>(
     client: &reqwest::Client,
     urls: Vec<reqwest::Url>,
@@ -322,6 +337,7 @@ pub(super) async fn get_first_oauth_metadata<T: for<'de> Deserialize<'de>>(
     Err(AgentMcpError::Protocol)
 }
 
+#[cfg(test)]
 pub(super) fn resource_metadata_from_challenge(value: &str) -> Option<&str> {
     let marker = "resource_metadata=";
     let start = value.find(marker)? + marker.len();
@@ -339,6 +355,7 @@ pub(super) fn resource_metadata_from_challenge(value: &str) -> Option<&str> {
     .filter(|value| !value.is_empty())
 }
 
+#[cfg(test)]
 pub(super) async fn challenge_resource_metadata_url(
     client: &reqwest::Client,
     resource_url: &reqwest::Url,
@@ -372,6 +389,7 @@ pub(super) async fn challenge_resource_metadata_url(
     Ok(advertised)
 }
 
+#[cfg(test)]
 pub(super) async fn discover_oauth_metadata(
     endpoint: &str,
     initialize_params: serde_json::Value,
@@ -409,6 +427,7 @@ pub(super) async fn discover_oauth_metadata(
     Ok((resource, auth))
 }
 
+#[cfg(test)]
 pub(super) async fn register_oauth_client(
     auth: &OAuthAuthorizationServerMetadata,
     redirect_uri: &str,
@@ -451,6 +470,7 @@ pub(super) async fn register_oauth_client(
     Ok(registration)
 }
 
+#[cfg(test)]
 pub(super) fn oauth_authorization_url(
     auth: &OAuthAuthorizationServerMetadata,
     client_id: &str,
@@ -479,6 +499,7 @@ pub(super) fn oauth_authorization_url(
     Ok(url.to_string())
 }
 
+#[cfg(test)]
 pub(super) async fn exchange_oauth_code(
     auth: &OAuthAuthorizationServerMetadata,
     client_id: &str,

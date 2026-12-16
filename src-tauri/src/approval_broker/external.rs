@@ -1,7 +1,6 @@
 //! Approval of one operation from an authenticated external MCP connection.
 //! External requests have no session, run, tool grant, or bypass policy.
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -245,23 +244,6 @@ impl ExternalCall<'_> {
             self.guard.generation,
             &self.guard.profile,
         )
-    }
-
-    /// Revoke resources shared by operations on this connection. A request's
-    /// cancellation and deadline are separate from the connection lifetime.
-    pub(crate) fn connection_end(&self) -> impl Future<Output = ()> + Send + 'static {
-        let guard = self.guard.clone();
-        async move {
-            while guard.connection.is_peer_live()
-                && (guard.current_profile)().as_deref() == Some(guard.profile.as_str())
-                && guard.current_generation.load(Ordering::Acquire) == guard.generation
-            {
-                tokio::select! {
-                    _ = guard.connection.peer_closed() => return,
-                    _ = tokio::time::sleep(PROFILE_RECHECK) => {}
-                }
-            }
-        }
     }
 
     pub(crate) async fn approve<'a>(

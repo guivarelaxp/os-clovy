@@ -37,7 +37,7 @@ const note: NoteDto = {
 const folder: FolderDto = {
   id: "project",
   name: "Project",
-  memoryDisabled: false,
+
   createdAt: stamp,
   updatedAt: stamp,
 };

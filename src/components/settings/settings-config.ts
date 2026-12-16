@@ -9,7 +9,6 @@ export type SettingsTab =
   | "audio"
   | "models"
   | "mcp"
-  | "memory"
   | "connectors"
   | "about";
 const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, MessageKey> = {
@@ -21,7 +20,6 @@ const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, MessageKey> = {
   audio: "settings.tabs.audio",
   models: "settings.tabs.models",
   mcp: "mcpServer.tab",
-  memory: "settings.tabs.memory",
   connectors: "settings.tabs.connectors",
   about: "settings.tabs.about",
 };
@@ -46,7 +44,6 @@ export const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
   settingsTab("audio"),
   settingsTab("models"),
   settingsTab("mcp"),
-  settingsTab("memory"),
   settingsTab("connectors"),
   settingsTab("about"),
 ];

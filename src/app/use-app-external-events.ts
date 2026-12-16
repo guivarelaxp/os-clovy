@@ -1,7 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
-import { ROUTINE_OPEN_EVENT, requestRoutineRunOpen } from "../lib/agent-routine-history";
-import { agentOpenReady, routineOpenReady } from "../lib/tauri";
+import { agentOpenReady } from "../lib/tauri";
 import { AGENT_NEW_SESSION_EVENT, AGENT_OPEN_EVENT } from "../lib/agent-events";
 import { requestTodayOpen, TODAY_OPEN_EVENT, todayOpenReady } from "../lib/day-intelligence";
 import {
@@ -44,37 +43,6 @@ export function useAppExternalEvents(setActiveView: (view: SidebarView) => void)
       for (const unlisten of unlisteners) unlisten();
       window.removeEventListener(AGENT_OPEN_EVENT, acknowledgeLegacyOpen);
       window.removeEventListener(AGENT_NEW_SESSION_EVENT, openToday);
-    };
-  }, [setActiveView]);
-
-  useEffect(() => {
-    let aborted = false;
-    let unlisten: (() => void) | undefined;
-
-    function openRun(sessionId: string | null | undefined) {
-      if (aborted || !sessionId) return;
-      setActiveView("routines");
-      requestRoutineRunOpen(sessionId);
-    }
-
-    void listen<{ sessionId?: string }>(ROUTINE_OPEN_EVENT, ({ payload }) => {
-      openRun(payload.sessionId);
-      void routineOpenReady().catch(() => null);
-    })
-      .then((cleanup) => {
-        if (aborted) {
-          cleanup();
-          return;
-        }
-        unlisten = cleanup;
-        void routineOpenReady()
-          .then(openRun)
-          .catch(() => {});
-      })
-      .catch(() => {});
-    return () => {
-      aborted = true;
-      unlisten?.();
     };
   }, [setActiveView]);
 

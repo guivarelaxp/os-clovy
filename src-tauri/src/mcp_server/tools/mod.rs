@@ -8,12 +8,6 @@
 
 mod activity_management;
 pub(crate) mod argument_validation;
-pub(crate) mod browser;
-#[cfg(test)]
-mod browser_tests;
-pub(crate) mod computer_use;
-#[cfg(test)]
-mod computer_use_tests;
 mod connectors;
 #[cfg(test)]
 mod connectors_tests;
@@ -29,9 +23,6 @@ mod gateway_tests;
 mod interaction;
 #[cfg(test)]
 mod interaction_tests;
-mod memory;
-#[cfg(test)]
-mod memory_tests;
 pub(crate) mod notes;
 #[cfg(test)]
 mod notes_tests;
@@ -42,12 +33,7 @@ mod read_tests;
 pub(crate) mod recorder;
 #[cfg(test)]
 mod recorder_tests;
-mod routines;
-#[cfg(test)]
-mod routines_tests;
-pub(crate) mod vault_skills;
-#[cfg(test)]
-mod vault_skills_tests;
+pub(crate) mod vault;
 
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -64,34 +50,13 @@ use crate::domain::types::AppError;
 
 pub use super::turns::TurnBinding;
 use super::turns::TURN_REQUIRED;
-pub(crate) use conversations::is_conversation_read_tool;
+#[cfg(test)]
 pub(crate) use read::is_read_tool;
 pub use read::{
     is_activity_tool, ReadTools, ACTIVITY_TOOLS, GET_ACTIVE_SESSION, GET_ACTIVITY_STATS,
     GET_DAY_PANELS, GET_DAY_SCHEDULE, GET_DAY_SUMMARY, GET_NOTE, GET_SESSION_DETAIL,
-    LIST_APP_USAGE, LIST_CODING_AGENT_SESSIONS, LIST_DICTATIONS, LIST_MEMORIES, SEARCH_NOTES,
+    LIST_APP_USAGE, LIST_CODING_AGENT_SESSIONS, LIST_DICTATIONS, SEARCH_NOTES,
 };
-
-/// A routine binding remains a routine after its persisted authorization is
-/// deleted. Missing policy must not turn it into an unrestricted chat turn.
-async fn routine_tool_allowed(
-    pool: &SqlitePool,
-    binding: &TurnBinding,
-    name: &str,
-) -> Result<bool, AppError> {
-    // Connected MCP servers have their own persisted per-server policy,
-    // checked by gateway at catalog and dispatch (including after waits).
-    if gateway::GATEWAY.owns(name) {
-        let routine: i64 = sqlx::query_scalar::query_scalar("SELECT COUNT(*) FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id WHERE rr.agent_session_id = ?")
-            .bind(&binding.session_id).fetch_one(pool).await?;
-        return Ok(binding.surface != "routine" || routine > 0);
-    }
-    Ok(
-        crate::routines::routine_tool_allowed_for_session(pool, &binding.session_id, name)
-            .await?
-            .unwrap_or(binding.surface != "routine"),
-    )
-}
 
 /// What one MCP request may read, resolved by the app per message
 /// (`super::app_data`) or built directly by tests.
@@ -100,10 +65,8 @@ pub struct McpData {
     pub notes: SqlitePool,
     /// The authorized data partition: bound requests use the conversation's
     /// frozen run snapshot; external clients use the current app view. Notes,
-    /// dictations and memories are limited to it; activity is not partitioned.
+    /// dictations are limited to it; activity is not partitioned.
     pub profile: String,
-    /// Settings, Memory: `list_memories` refuses while memory is off.
-    pub memory_enabled: bool,
     pub activity: ActivityAccess,
     pub now: DateTime<Utc>,
 }
@@ -335,19 +298,15 @@ pub trait ToolGroup: Send + Sync {
 pub fn groups() -> Vec<&'static dyn ToolGroup> {
     #[allow(unused_mut)]
     let mut groups: Vec<&'static dyn ToolGroup> = vec![&ReadTools];
-    groups.push(&routines::RoutineTools);
-    groups.push(&memory::MemoryTools);
     groups.push(&notes::NoteTools);
     groups.push(&conversations::ConversationTools);
     groups.push(&conversation_mutations::ConversationMutations);
     groups.push(&projects::ProjectTools);
     groups.push(&activity_management::ActivityManagementTools);
     groups.push(&dictation::DictationTools);
-    groups.push(&vault_skills::VaultSkillTools);
+    groups.push(&vault::VaultTools);
     groups.push(&connectors::CONNECTORS);
     groups.push(&gateway::GATEWAY);
-    groups.push(&browser::BROWSER);
-    groups.push(&computer_use::COMPUTER_USE);
     groups.push(&recorder::RecorderTools);
     groups.push(&interaction::InteractionTools);
     #[cfg(all(test, any(unix, windows)))]
@@ -364,17 +323,6 @@ pub async fn descriptors(ctx: &ToolCtx<'_>) -> Vec<Value> {
     let mut tools = Vec::new();
     for group in groups().into_iter().filter(|group| visible(*group, ctx)) {
         for tool in group.catalog(ctx).await {
-            if let Some(binding) = ctx.binding {
-                let Some(name) = tool["name"].as_str() else {
-                    continue;
-                };
-                if !routine_tool_allowed(&ctx.data.notes, binding, name)
-                    .await
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-            }
             tools.push(tool);
         }
     }
@@ -405,13 +353,7 @@ pub async fn call(ctx: &ToolCtx<'_>, name: &str, arguments: &Value) -> Result<Va
             format!("`{name}` is available only inside a Clovy chat turn."),
         ));
     }
-    if let Some(binding) = ctx.binding {
-        if !routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-            return Err(AppError::new(
-                "routine_tool_not_enabled",
-                "This tool is not enabled for the routine.",
-            ));
-        }
+    if ctx.binding.is_some() {
         ctx.revalidate().await?;
     }
     // Dynamic connectors and engine-specific protocols validate their own
@@ -422,9 +364,7 @@ pub async fn call(ctx: &ToolCtx<'_>, name: &str, arguments: &Value) -> Result<Va
         &conversations::ConversationTools,
         &conversation_mutations::ConversationMutations,
         &projects::ProjectTools,
-        &routines::RoutineTools,
-        &memory::MemoryTools,
-        &vault_skills::VaultSkillTools,
+        &vault::VaultTools,
         &activity_management::ActivityManagementTools,
         &dictation::DictationTools,
         &recorder::RecorderTools,
@@ -446,27 +386,18 @@ pub async fn call(ctx: &ToolCtx<'_>, name: &str, arguments: &Value) -> Result<Va
     // Reads have no committed effect to preserve. A revoked run must not
     // receive a snapshot fetched while it was waiting on storage or IO.
     if read_only {
-        return authorized_native_read(ctx, name, group.call(ctx, name, arguments)).await;
+        return authorized_native_read(ctx, group.call(ctx, name, arguments)).await;
     }
     group.call(ctx, name, arguments).await
 }
 
-/// Publication boundary, after the real read/IO future has completed. A
-/// previously allowed routine configuration is not authority for this result.
 async fn authorized_native_read(
     ctx: &ToolCtx<'_>,
-    name: &str,
     read: impl std::future::Future<Output = Result<Value, AppError>>,
 ) -> Result<Value, AppError> {
     let result = read.await?;
     if let Some(binding) = ctx.binding {
         ctx.revalidate().await?;
-        if !routine_tool_allowed(&ctx.data.notes, binding, name).await? {
-            return Err(AppError::new(
-                "routine_tool_not_enabled",
-                "This tool is not enabled for the routine.",
-            ));
-        }
         binding.authority.check_live()?;
     }
     Ok(result)

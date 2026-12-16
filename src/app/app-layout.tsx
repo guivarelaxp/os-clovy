@@ -8,8 +8,6 @@ import { McpApprovalIndicator } from "../components/settings/McpApprovalIndicato
 import { Sidebar } from "../components/sidebar/Sidebar";
 import { TabBar } from "../components/tabs/TabBar";
 import { ConnectorApprovalsTray } from "../components/connectors/ConnectorApprovalsTray";
-import { ComputerUseApprovalsTray } from "../components/agent/ComputerUseApprovalsTray";
-import { BrowserSessionsTray } from "../components/agent/BrowserSessionsTray";
 import { Dialog } from "../components/ui/Dialog";
 import { isWindowsPlatform } from "../lib/platform";
 import type { NoteListItemDto } from "../lib/tauri";
@@ -74,7 +72,6 @@ export function renderAppLayout(dependencies: RenderAppLayoutDependencies) {
     setSidebarResizing,
     setSidebarTransition,
     setSidebarWidth,
-    settingsDetailScrollerActive,
     settingsReturnView,
     settingsTab,
     sidebarCollapsed,
@@ -226,9 +223,7 @@ export function renderAppLayout(dependencies: RenderAppLayoutDependencies) {
             className="main-panel-body"
             data-active-view={activeView}
             data-detail-scroller={detailScrollerActive ? "true" : undefined}
-            data-note-detail-scroller={
-              noteDetailScrollerActive || settingsDetailScrollerActive ? "true" : undefined
-            }
+            data-note-detail-scroller={noteDetailScrollerActive ? "true" : undefined}
           >
             {error ? <p className="error-banner">{error}</p> : null}
             <div className="workspace">{workspaceContent}</div>
@@ -325,8 +320,6 @@ export function renderAppLayout(dependencies: RenderAppLayoutDependencies) {
         {sidebarCollapsed ? (
           <McpApprovalIndicator floating onOpen={() => openSettings("mcp")} />
         ) : null}
-        <BrowserSessionsTray />
-        <ComputerUseApprovalsTray />
         <ConnectorApprovalsTray />
       </div>
     </main>

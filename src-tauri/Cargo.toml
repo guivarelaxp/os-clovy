@@ -25,11 +25,6 @@ name = "clovy-mcp"
 path = "src/bin/clovy_mcp.rs"
 required-features = ["helper-binaries"]
 
-[[bin]]
-name = "clovy-computer-use-driver"
-path = "src/computer_use_driver.rs"
-required-features = ["helper-binaries"]
-
 # Tauri bundles every Cargo binary whose required features appear in its
 # explicit feature list. Keep helper binaries enabled for ordinary Cargo
 # builds and tests via the default feature, while excluding them from Tauri's
@@ -55,7 +50,6 @@ futures-util = { version = "0.3", features = ["sink"] }
 hound = "3.5"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 imagesize = "0.13"
-# fd plumbing (pipe/dup2) for the managed browser's CDP pipe transport.
 libc = "0.2"
 # Strips the Windows `\\?\` verbatim path prefix canonicalize() adds so it
 # never leaks into config.yaml or the UI. No-op on non-Windows.
@@ -87,7 +81,6 @@ thiserror = "2.0"
 tempfile = "3.14"
 tokio = { version = "1.42", features = ["fs", "io-util", "io-std", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
-# Untrusted URL parsing for the managed browser's public-web policy.
 url = "2"
 urlencoding = "2"
 uuid = { version = "1.11", features = ["serde", "v4"] }

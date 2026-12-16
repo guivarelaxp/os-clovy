@@ -49,8 +49,8 @@ describe("agent runtime Tauri bindings", () => {
     ]);
   });
 
-  it("exposes skills and interruption approvals without native sidecar controls", () => {
-    expect(agentRuntimeBindings.listSkills).toBeTypeOf("function");
+  it("exposes interruption approvals without native sidecar controls", () => {
+    expect(agentRuntimeBindings).not.toHaveProperty("listSkills");
     expect(agentRuntimeBindings.resolveInterruption).toBeTypeOf("function");
     expect(agentRuntimeBindings).not.toHaveProperty("compactSession");
     expect(agentRuntimeBindings).not.toHaveProperty("steerRun");

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, it, expect } from "./script-test.mjs";
 import { checkReleaseVersion } from "../../scripts/check-release-version.mjs";
 
 function files(version) {

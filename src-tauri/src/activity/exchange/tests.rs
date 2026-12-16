@@ -414,7 +414,6 @@ async fn activity_trace_undo_invalidates_query_without_touching_local_references
     crate::db::migrations::run_migrations(&notes).await.unwrap();
     let host = McpData {
         profile: "default".into(),
-        memory_enabled: false,
         notes,
         now: now(),
         activity: ActivityAccess::Open {

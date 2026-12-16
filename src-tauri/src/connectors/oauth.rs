@@ -609,6 +609,7 @@ fn classify_callback_error(error: &str) -> &'static str {
 
 /// The shared loopback primitive's safe provider-code contract. Callers keep
 /// AppError as their return type; free-form query values never cross it.
+#[cfg(test)]
 pub(crate) fn oauth_callback_error_code(error: &AppError) -> Option<&'static str> {
     match error.code.as_str() {
         "connector_connect_denied" => Some("access_denied"),

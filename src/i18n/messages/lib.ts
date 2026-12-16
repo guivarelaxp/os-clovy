@@ -147,10 +147,6 @@ export default defineMessages({
     // Skill slash command errors.
 
     // Built-in composer slash commands.
-    "lib.slash.model.label": "Model",
-    "lib.slash.model.description": "Change the text model.",
-    "lib.slash.file.label": "File",
-    "lib.slash.file.description": "Attach files to this message.",
 
     // Agent tool activity labels.
 
@@ -173,34 +169,12 @@ export default defineMessages({
       "No meeting audio was detected. Open Clovy to resume or finish.",
 
     // Routine schedule descriptions.
-    "lib.schedule.everyMinute": "Every minute",
-    "lib.schedule.everyNMinutes": {
-      one: "Every {count} minute",
-      other: "Every {count} minutes",
-    },
-    "lib.schedule.everyHour": "Every hour",
-    "lib.schedule.everyHourAtMinute": "Every hour at :{minute}",
-    "lib.schedule.everyNHours": { one: "Every {count} hour", other: "Every {count} hours" },
-    "lib.schedule.everyDayAt": "Every day at {time}",
-    "lib.schedule.weekdaysAt": "Weekdays at {time}",
-    "lib.schedule.weekendsAt": "Weekends at {time}",
-    "lib.schedule.everyWeekdayAt": "Every {day} at {time}",
-    "lib.schedule.everyWeekendDayAt": "Every {day} at {time}",
-    "lib.schedule.dayRangeAt": "Every {from} to {to} at {time}",
-    "lib.schedule.daysAt": "Every {days} at {time}",
-    "lib.schedule.monthlyAt": {
-      one: "Monthly on the {days} at {time}",
-      other: "Monthly on the {days} at {time}",
-    },
-    "lib.schedule.yearlyAt": "Every year on {dates} at {time}",
 
     // Upstream provider recovery and notices.
     "lib.upstream.tryAgain": "Try again",
     "lib.upstream.noticeBody": "The upstream provider could not complete this request.",
 
     // Routines.
-    "lib.routines.legacyPaused":
-      "This imported routine uses legacy execution settings. Review and recreate it before running.",
 
     // Connectors: scope bundles.
     "lib.connectors.gmailRead.label": "Read mail",
@@ -213,8 +187,7 @@ export default defineMessages({
     "lib.connectors.gmailModify.description": "Label and archive your mail. Never deletes.",
     "lib.connectors.gmailModify.feature": "label and archive mail",
     "lib.connectors.gmailSend.label": "Send mail",
-    "lib.connectors.gmailSend.description":
-      "Send email on your behalf. Only used when you allow it per routine.",
+    "lib.connectors.gmailSend.description": "Send email on your behalf.",
     "lib.connectors.gmailSend.feature": "send mail",
     "lib.connectors.calendarRead.label": "Read calendar",
     "lib.connectors.calendarRead.description":
@@ -259,23 +232,6 @@ export default defineMessages({
       "Clovy could not confirm the Notion connection. Try again in a moment.",
 
     // Connectors: trust modes and earned autonomy.
-    "lib.connectors.trust.readOnly.label": "Read only",
-    "lib.connectors.trust.readOnly.description":
-      "The routine can read mail and calendar but never change anything.",
-    "lib.connectors.trust.approval.label": "Approval",
-    "lib.connectors.trust.approval.description":
-      "Drafts, sends, and event changes wait for your approval before they run.",
-    "lib.connectors.trust.autonomous.label": "Autonomous",
-    "lib.connectors.trust.autonomous.description":
-      "Tools you grant run without asking. Unlocked after a few runs under approval.",
-    "lib.connectors.autonomyUnlocked": "Autonomous is unlocked for this routine.",
-    "lib.connectors.autonomyUnlockHint": {
-      one: "Runs {count} more time under approval to unlock autonomous.",
-      other: "Runs {count} more times under approval to unlock autonomous.",
-    },
-    "lib.connectors.autonomyProgressDone": "Autonomy unlocked.",
-    "lib.connectors.autonomyProgress":
-      "Run {next} of {threshold} under approval before autonomy unlocks.",
 
     // Connectors: action tools.
     "lib.connectors.action.gmailCreateDraft": "Create drafts",
@@ -295,14 +251,6 @@ export default defineMessages({
     "lib.connectors.action.githubAddComment": "Add comment",
 
     // Connectors: event triggers.
-    "lib.connectors.trigger.emailReceived.label": "When new email arrives",
-    "lib.connectors.trigger.emailReceived.description":
-      "Runs when new mail lands in the connected inbox.",
-    "lib.connectors.trigger.eventUpcoming.label": "Before an upcoming meeting",
-    "lib.connectors.trigger.eventUpcoming.description":
-      "Runs a set number of minutes before a calendar event starts.",
-    "lib.connectors.triggerScopeWarning":
-      "This trigger needs {features} access on your connected Google account. Add it in Settings under Plugins.",
 
     // Model privacy.
     "lib.modelPrivacy.e2eeLabel": "E2EE",
@@ -491,11 +439,6 @@ export default defineMessages({
     "lib.errors.slashFileParse":
       "Não foi possível interpretar os caminhos do /file. Feche as aspas e tente de novo.",
 
-    "lib.slash.model.label": "Modelo",
-    "lib.slash.model.description": "Trocar o modelo de texto.",
-    "lib.slash.file.label": "Arquivo",
-    "lib.slash.file.description": "Anexar arquivos a esta mensagem.",
-
     "lib.agentNotify.ready": "O Clovy está pronto",
     "lib.agentNotify.needsInput": "O Clovy precisa da sua resposta",
     "lib.agentNotify.finished": "O Clovy terminou",
@@ -512,32 +455,8 @@ export default defineMessages({
     "lib.recordingNotify.autoPausedBody":
       "Nenhum áudio de reunião foi detectado. Abra o Clovy para retomar ou finalizar.",
 
-    "lib.schedule.everyMinute": "A cada minuto",
-    "lib.schedule.everyNMinutes": {
-      one: "A cada {count} minuto",
-      other: "A cada {count} minutos",
-    },
-    "lib.schedule.everyHour": "A cada hora",
-    "lib.schedule.everyHourAtMinute": "A cada hora, no minuto {minute}",
-    "lib.schedule.everyNHours": { one: "A cada {count} hora", other: "A cada {count} horas" },
-    "lib.schedule.everyDayAt": "Todo dia às {time}",
-    "lib.schedule.weekdaysAt": "Todo dia útil às {time}",
-    "lib.schedule.weekendsAt": "Todo fim de semana às {time}",
-    "lib.schedule.everyWeekdayAt": "Toda {day} às {time}",
-    "lib.schedule.everyWeekendDayAt": "Todo {day} às {time}",
-    "lib.schedule.dayRangeAt": "De {from} a {to} às {time}",
-    "lib.schedule.daysAt": "Toda semana: {days} às {time}",
-    "lib.schedule.monthlyAt": {
-      one: "Todo mês no dia {days} às {time}",
-      other: "Todo mês nos dias {days} às {time}",
-    },
-    "lib.schedule.yearlyAt": "Todo ano em {dates} às {time}",
-
     "lib.upstream.tryAgain": "Tentar de novo",
     "lib.upstream.noticeBody": "O provedor do modelo não conseguiu concluir esta solicitação.",
-
-    "lib.routines.legacyPaused":
-      "Esta rotina importada usa configurações de execução antigas. Revise e recrie a rotina antes de executá-la.",
 
     "lib.connectors.gmailRead.label": "Ler e-mails",
     "lib.connectors.gmailRead.description": "Buscar e ler seus e-mails para resumos e triagem.",
@@ -551,8 +470,7 @@ export default defineMessages({
       "Aplicar marcadores e arquivar seus e-mails. Nunca exclui.",
     "lib.connectors.gmailModify.feature": "aplicar marcadores e arquivar e-mails",
     "lib.connectors.gmailSend.label": "Enviar e-mails",
-    "lib.connectors.gmailSend.description":
-      "Enviar e-mails em seu nome. Usado apenas quando você permite em cada rotina.",
+    "lib.connectors.gmailSend.description": "Enviar e-mails em seu nome.",
     "lib.connectors.gmailSend.feature": "enviar e-mails",
     "lib.connectors.calendarRead.label": "Ler agenda",
     "lib.connectors.calendarRead.description":
@@ -596,24 +514,6 @@ export default defineMessages({
     "lib.connectors.blurb.unavailable":
       "O Clovy não conseguiu confirmar a conexão com o Notion. Tente de novo em instantes.",
 
-    "lib.connectors.trust.readOnly.label": "Somente leitura",
-    "lib.connectors.trust.readOnly.description":
-      "A rotina pode ler e-mails e a agenda, mas nunca altera nada.",
-    "lib.connectors.trust.approval.label": "Aprovação",
-    "lib.connectors.trust.approval.description":
-      "Rascunhos, envios e alterações de eventos aguardam a sua aprovação antes de serem executados.",
-    "lib.connectors.trust.autonomous.label": "Autônomo",
-    "lib.connectors.trust.autonomous.description":
-      "As ferramentas que você autoriza são executadas sem perguntar. Liberado após algumas execuções com aprovação.",
-    "lib.connectors.autonomyUnlocked": "O modo autônomo está liberado para esta rotina.",
-    "lib.connectors.autonomyUnlockHint": {
-      one: "Execute mais {count} vez com aprovação para liberar o modo autônomo.",
-      other: "Execute mais {count} vezes com aprovação para liberar o modo autônomo.",
-    },
-    "lib.connectors.autonomyProgressDone": "Autonomia liberada.",
-    "lib.connectors.autonomyProgress":
-      "Execução {next} de {threshold} com aprovação antes de liberar a autonomia.",
-
     "lib.connectors.action.gmailCreateDraft": "Criar rascunhos",
     "lib.connectors.action.gmailSendEmail": "Enviar e-mail",
     "lib.connectors.action.gmailModifyLabels": "Alterar marcadores",
@@ -629,15 +529,6 @@ export default defineMessages({
     "lib.connectors.action.githubCreateIssue": "Criar issue",
     "lib.connectors.action.githubUpdateIssue": "Atualizar issue",
     "lib.connectors.action.githubAddComment": "Adicionar comentário",
-
-    "lib.connectors.trigger.emailReceived.label": "Quando chegar um novo e-mail",
-    "lib.connectors.trigger.emailReceived.description":
-      "É executada quando um novo e-mail chega na caixa de entrada conectada.",
-    "lib.connectors.trigger.eventUpcoming.label": "Antes de uma reunião",
-    "lib.connectors.trigger.eventUpcoming.description":
-      "É executada alguns minutos antes do início de um evento da agenda.",
-    "lib.connectors.triggerScopeWarning":
-      "Este gatilho precisa de acesso para {features} na sua conta Google conectada. Adicione em Configurações, em Plugins.",
 
     "lib.modelPrivacy.e2eeLabel": "E2EE",
     "lib.modelPrivacy.privateLabel": "Modo privado",

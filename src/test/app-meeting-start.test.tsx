@@ -85,7 +85,6 @@ const mocks = vi.hoisted(() => ({
   agentOpenReady: vi.fn().mockResolvedValue(null),
   playRecordingSound: vi.fn(),
   preloadRecordingSounds: vi.fn(),
-  preloadAgentSounds: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -96,26 +95,9 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: mocks.getCurrentWindow,
 }));
 
-vi.mock("../lib/experimental-flags", () => ({
-  INITIAL_EXPERIMENTAL_UNLOCK_CLICK_STATE: { count: 0, startedAt: null },
-  experimentalBrowserUseEnabled: () => false,
-  registerExperimentalUnlockClick: vi.fn((state) => ({ state, unlocked: false })),
-  setExperimentalFlags: vi.fn(async (flags) => flags),
-  useExperimentalFlags: () => ({
-    unlocked: false,
-    browser_use: false,
-    loaded: true,
-    browserUseEnabled: false,
-  }),
-}));
-
 vi.mock("../lib/recording-sounds", () => ({
   playRecordingSound: mocks.playRecordingSound,
   preloadRecordingSounds: mocks.preloadRecordingSounds,
-}));
-
-vi.mock("../lib/agent-sounds", () => ({
-  preloadAgentSounds: mocks.preloadAgentSounds,
 }));
 
 vi.mock("../lib/tauri", () => ({
@@ -136,9 +118,6 @@ vi.mock("../lib/tauri", () => ({
       systemAudio: true,
     },
   }),
-  computerUseBeginRun: vi.fn().mockResolvedValue(undefined),
-  computerUseEndRun: vi.fn().mockResolvedValue(undefined),
-  computerUseStop: vi.fn().mockResolvedValue(undefined),
   LIVE_TRANSCRIPT_EVENT: "live-transcript-event",
   RECORDING_TELEMETRY_EVENT: "recording-telemetry",
   NOTE_PROCESSING_PROGRESS_EVENT: "note-processing-progress",

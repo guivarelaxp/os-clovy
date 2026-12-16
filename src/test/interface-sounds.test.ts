@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { playAgentSound } from "../lib/agent-sounds";
 import { playRecordingSound } from "../lib/recording-sounds";
 
 describe("interface sound coordination", () => {
@@ -45,23 +44,11 @@ describe("interface sound coordination", () => {
     return playbackElements;
   }
 
-  it("does not let an agent cue interrupt a recording cue", () => {
+  it("stops the previous recording cue before playing the next", () => {
     vi.useFakeTimers();
     const playback = installAudioMock();
 
     playRecordingSound("stop");
-    vi.advanceTimersByTime(2_000);
-
-    expect(playAgentSound("ready")).toBe(false);
-    expect(playback).toHaveLength(1);
-    expect(playback[0]?.pause).not.toHaveBeenCalled();
-  });
-
-  it("lets a recording cue interrupt an agent cue", () => {
-    vi.useFakeTimers();
-    const playback = installAudioMock();
-
-    expect(playAgentSound("ready")).toBe(true);
     playRecordingSound("start");
 
     expect(playback).toHaveLength(2);

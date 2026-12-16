@@ -68,7 +68,6 @@ export type RenderAppLayoutDependencies = {
   setSidebarResizing: React.Dispatch<React.SetStateAction<boolean>>;
   setSidebarTransition: React.Dispatch<React.SetStateAction<"none" | "smooth">>;
   setSidebarWidth: React.Dispatch<React.SetStateAction<number>>;
-  settingsDetailScrollerActive: boolean;
   settingsReturnView: SidebarView;
   settingsTab: SettingsTab;
   sidebarCollapsed: boolean;

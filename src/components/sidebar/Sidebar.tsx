@@ -2,7 +2,6 @@ import { IconCrossSmall } from "central-icons/IconCrossSmall";
 import { IconChevronLeftSmall } from "central-icons/IconChevronLeftSmall";
 import { IconAudio } from "central-icons/IconAudio";
 import { IconBrain2 } from "central-icons/IconBrain2";
-import { IconBrainSideview } from "central-icons/IconBrainSideview";
 import { IconCircleInfo } from "central-icons/IconCircleInfo";
 import { IconColorPalette } from "central-icons/IconColorPalette";
 import { IconMagnifyingGlass } from "central-icons/IconMagnifyingGlass";
@@ -14,7 +13,6 @@ import { IconProjects } from "central-icons/IconProjects";
 import { IconSettingsGear4 } from "central-icons/IconSettingsGear4";
 import { IconShortcut } from "central-icons/IconShortcut";
 import { IconLiveActivity } from "central-icons/IconLiveActivity";
-import { IconZap } from "central-icons/IconZap";
 import { IconCalendarClock } from "central-icons/IconCalendarClock";
 import { activityStatus } from "../../lib/activity-capture";
 import {
@@ -45,7 +43,6 @@ export type SidebarView =
   | "settings"
   | "folders"
   | "dictation"
-  | "routines"
   | "today";
 
 type SidebarProps = {
@@ -130,11 +127,6 @@ const SETTINGS_SIDEBAR_GROUPS: {
     items: [
       { id: "models", label: "shell.settingsNav.models", icon: <IconBrain2 size={16} /> },
       {
-        id: "memory",
-        label: "shell.settingsNav.memory",
-        icon: <IconBrainSideview size={16} />,
-      },
-      {
         id: "mcp",
         label: "mcpServer.tab",
         icon: <IconPlugin1 size={16} />,
@@ -153,15 +145,6 @@ const SETTINGS_SIDEBAR_GROUPS: {
   },
 ];
 
-/**
- * Settings tabs introduced by the admin-surfaces PR, hidden from the nav until
- * they're stabilized. The pre-PR tabs (General, Shortcuts, Dictation,
- * Audio, Models, Agent, Installed skills, About) stay visible, plus External
- * skill directories (PR-new but verified working). These are hidden, not
- * removed: tabs, panels, and logic are all intact. Re-enable one by deleting its
- * id here; restore the full nav by deleting this set and the `.filter` in
- * SettingsSidebar that uses it.
- */
 export const HIDDEN_SETTINGS_TABS: ReadonlySet<SettingsTab> = new Set();
 
 export function Sidebar({
@@ -271,7 +254,7 @@ export function Sidebar({
         label: t("shell.command.goConnectors"),
         icon: <IconPlugin1 size={15} />,
         searchText: normalizeCommandQuery(
-          `connectors plugins computer use google linear go to ${t("shell.command.goConnectors")}`,
+          `connectors plugins google linear go to ${t("shell.command.goConnectors")}`,
         ),
         action: () => {
           onSettingsTabChange?.("connectors");
@@ -487,18 +470,6 @@ export function Sidebar({
                 <IconMicrophone size={16} />
               </span>
               <span className="sidebar-nav-label">{t("shell.sidebar.dictation")}</span>
-            </button>
-            <button
-              type="button"
-              className="sidebar-nav-item"
-              data-active={activeView === "routines"}
-              aria-current={activeView === "routines" ? "page" : undefined}
-              onClick={() => onChangeView("routines")}
-            >
-              <span className="sidebar-nav-icon">
-                <IconZap size={16} />
-              </span>
-              <span className="sidebar-nav-label">{t("shell.sidebar.routines")}</span>
             </button>
           </nav>
         </>

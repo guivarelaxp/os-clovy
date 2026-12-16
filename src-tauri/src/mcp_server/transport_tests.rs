@@ -999,7 +999,6 @@ mod activity_stage6 {
                         &peer,
                         &authority,
                         None,
-                        None,
                         &message,
                     )
                     .await

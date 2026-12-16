@@ -60,7 +60,7 @@ try {
     throw "The $targetTriple Rust target is required."
   }
   if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_THUMBPRINT)) {
-    throw "WINDOWS_CERTIFICATE_THUMBPRINT is required: Computer use authenticates the signed helper, engine and Clovy host by publisher."
+    throw "WINDOWS_CERTIFICATE_THUMBPRINT is required: Windows releases require Authenticode signing."
   }
   if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNTOOL_PATH)) {
     $signCommand = Get-Command signtool.exe -ErrorAction SilentlyContinue
@@ -68,7 +68,7 @@ try {
     else {
       $sdkRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
       $signTools = @(Get-ChildItem -LiteralPath $sdkRoot -Filter signtool.exe -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq "x64" } | Sort-Object FullName -Descending)
-      if ($signTools.Count -eq 0) { throw "The Windows SDK SignTool is required for the nested Computer use executables." }
+      if ($signTools.Count -eq 0) { throw "The Windows SDK SignTool is required for Windows release signing." }
       $env:WINDOWS_SIGNTOOL_PATH = $signTools[0].FullName
     }
   }
@@ -102,13 +102,6 @@ try {
   }
   $appExecutable = Join-Path $releaseDirectory "clovy.exe"
   Remove-Item -LiteralPath $appExecutable -Force -ErrorAction SilentlyContinue
-  # Cargo validates bundled browser resources while preparing the helper.
-  & node scripts/prepare-agent-browser.mjs --release --target $targetTriple
-  if ($LASTEXITCODE -ne 0) { throw "Browser preparation failed." }
-  # Sign every nested executable before Tauri signs the host and installer.
-  # A current-user certificate keeps the helper and host on one publisher.
-  & node scripts/prepare-computer-use.mjs --release --target $targetTriple
-  if ($LASTEXITCODE -ne 0) { throw "Computer use helper/engine preparation failed." }
   $hasUpdaterKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
   $tauriArgs = @("--target", $targetTriple)
   if ($hasUpdaterKey) {

@@ -108,7 +108,6 @@ async fn policy_claude_interaction_tools_are_listed_to_claude_turns() {
     let data = crate::mcp_server::tools::McpData {
         notes: broker.pool().clone(),
         profile: binding.data_partition.clone(),
-        memory_enabled: true,
         activity: crate::mcp_server::tools::ActivityAccess::Off,
         now: chrono::Utc::now(),
     };

@@ -71,7 +71,6 @@ impl<D: GatewayDriver> GatewayTools<D> {
         ),
         AgentMcpError,
     > {
-        let mut tools = subsystem.refresh_registry_for_workspace(true, None).await?;
         let linear = match ctx.app {
             Some(app) => match subsystem.discover_external_linear(app).await {
                 Ok(discovery) => discovery,
@@ -82,12 +81,10 @@ impl<D: GatewayDriver> GatewayTools<D> {
             },
             None => None,
         };
-        if let Some((account, descriptors)) = linear {
-            tools.retain(|tool| !descriptors.iter().any(|linear| linear.name == tool.name));
-            tools.extend(descriptors);
-            return Ok((tools, Some(account)));
-        }
-        Ok((tools, None))
+        Ok(match linear {
+            Some((account, descriptors)) => (descriptors, Some(account)),
+            None => (Vec::new(), None),
+        })
     }
 
     pub(super) async fn external_catalog(
@@ -135,18 +132,18 @@ impl<D: GatewayDriver> GatewayTools<D> {
                 .ok_or_else(|| mcp_call_error(AgentMcpError::ToolUnavailable, "gateway", name))?;
             let linear = linear_account
                 .as_ref()
-                .filter(|_| tool.approval_provider.as_deref() == Some("Linear"));
-            let target = if let Some(linear) = linear {
-                json!({"server": server, "tool": name, "workspaceId": linear.account.account_id,
-                    "workspace": linear.account.workspace_name})
-            } else {
-                json!({"server": server, "tool": name})
-            };
+                .ok_or_else(|| mcp_call_error(AgentMcpError::ToolUnavailable, "Linear", name))?;
+            let target = json!({
+                "server": server,
+                "tool": name,
+                "workspaceId": linear.account.account_id,
+                "workspace": linear.account.workspace_name
+            });
             let approval = access
                 .approve(
                     name,
-                    "Call a connected MCP server",
-                    "Clovy will send these arguments to the configured MCP server.",
+                    "Call Linear",
+                    "Clovy will send these arguments to Linear.",
                     arguments,
                     Some(&target),
                 )
@@ -159,22 +156,10 @@ impl<D: GatewayDriver> GatewayTools<D> {
                 approval.guard_owned(),
                 &ctx.data.profile,
                 async {
-                    if let Some(linear) = linear {
-                        let app = ctx.app.ok_or(AgentMcpError::ToolUnavailable)?;
-                        subsystem
-                            .invoke_external_linear(app, linear, name, arguments.clone())
-                            .await
-                    } else {
-                        subsystem
-                            .invoke_in_workspace_with_elicitation(
-                                name,
-                                arguments.clone(),
-                                true,
-                                None,
-                                None,
-                            )
-                            .await
-                    }
+                    let app = ctx.app.ok_or(AgentMcpError::ToolUnavailable)?;
+                    subsystem
+                        .invoke_external_linear(app, linear, name, arguments.clone())
+                        .await
                 },
             );
             tokio::select! {
@@ -215,11 +200,7 @@ impl<D: GatewayDriver> GatewayTools<D> {
                         )
                         .await
                 }
-                None => {
-                    subsystem
-                        .refresh_registry_for_workspace(sandboxed, Some(&workspace))
-                        .await
-                }
+                None => Ok(Vec::new()),
             }
         })
         .await
@@ -283,21 +264,6 @@ impl<D: GatewayDriver> GatewayTools<D> {
             .server_name_for_tool(name)
             .map_err(|error| mcp_call_error(error, "gateway", name))?
             .ok_or_else(|| mcp_call_error(AgentMcpError::ToolUnavailable, "gateway", name))?;
-        if crate::routines::routine_mcp_server_allowed_for_session(
-            &ctx.data.notes,
-            &binding.session_id,
-            &policy.server_id,
-            &server_name,
-            policy.requires_approval,
-        )
-        .await?
-            == Some(false)
-        {
-            return Err(AppError::new(
-                "routine_tool_not_enabled",
-                "This MCP server is not enabled for the routine.",
-            ));
-        }
         if !agent_mcp::run_policy_matches(&ctx.data.notes, &binding.run_id, name, &policy)
             .await
             .map_err(|error| mcp_call_error(error, &server_name, name))?
@@ -346,18 +312,7 @@ impl<D: GatewayDriver> GatewayTools<D> {
                             )
                             .await
                     }
-                    None => {
-                        catalog
-                            .subsystem
-                            .invoke_in_workspace_with_elicitation(
-                                name,
-                                args.clone(),
-                                sandboxed,
-                                Some(&catalog.workspace),
-                                answer.as_deref(),
-                            )
-                            .await
-                    }
+                    None => Err(AgentMcpError::ToolUnavailable),
                 }
             };
             dispatched = true;
@@ -493,7 +448,7 @@ fn descriptor(tool: &RuntimeToolDescriptorJson) -> Value {
 pub(crate) static GATEWAY: GatewayTools<NativeGateway> = GatewayTools::new(NativeGateway);
 impl<D: GatewayDriver> ToolGroup for GatewayTools<D> {
     fn owns(&self, name: &str) -> bool {
-        name.starts_with("mcp_")
+        name.starts_with("mcp_linear_")
     }
     fn descriptors(&self, _ctx: &ToolCtx<'_>) -> Vec<Value> {
         Vec::new()

@@ -32,13 +32,6 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   invoke: mocks.invoke,
 }));
 
-// Pin BROWSER_USE_ENABLED on so the Browser use capability row stays testable
-// regardless of the committed flag value.
-vi.mock("../lib/feature-flags", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../lib/feature-flags")>()),
-  BROWSER_USE_ENABLED: true,
-}));
-
 vi.mock("../lib/tauri", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/tauri")>()),
   connectorsList: mocks.connectorsList,
@@ -70,14 +63,6 @@ vi.mock("../components/ui/Toaster", () => ({
     error: mocks.toastError,
     warning: mocks.toastWarning,
   },
-}));
-
-vi.mock("../components/plugins/ComputerUseControl", () => ({
-  ComputerUseControl: () => (
-    <li className="connector-row">
-      <span>Computer use</span>
-    </li>
-  ),
 }));
 
 const GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly";
@@ -162,19 +147,12 @@ async function findEnabledConnect(name: string) {
 }
 
 describe("ConnectorsSection", () => {
-  it("hides Computer use under the Advanced toggle", async () => {
+  it("omits retired advanced controls", async () => {
     render(<ConnectorsSection />);
 
-    expect(screen.getByRole("heading", { name: "Plugins" })).toBeInTheDocument();
-    const advanced = screen.getByRole("button", { name: "Advanced" });
-    expect(advanced).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("Computer use")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Connectors" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Connect Google" })).toBeEnabled();
-
-    await userEvent.click(advanced);
-
-    expect(advanced).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("Computer use")).toBeInTheDocument();
+    expect(screen.queryByText(/Advanced|Computer use|Browser use/)).toBeNull();
   });
 
   it("uses plugin terminology for Obsidian status errors", async () => {

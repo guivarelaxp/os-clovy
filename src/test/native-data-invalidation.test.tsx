@@ -299,7 +299,7 @@ describe("native mutation invalidation", () => {
               {
                 id: "project",
                 name: "Synthetic project",
-                memoryDisabled: false,
+
                 createdAt: stamp,
                 updatedAt: stamp,
               },

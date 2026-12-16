@@ -3,7 +3,6 @@ import { IconMicrophone } from "central-icons/IconMicrophone";
 import { IconNoteText } from "central-icons/IconNoteText";
 import { IconProjects } from "central-icons/IconProjects";
 import { IconSettingsGear4 } from "central-icons/IconSettingsGear4";
-import { IconZap } from "central-icons/IconZap";
 import type { ReactNode } from "react";
 import { t } from "../i18n";
 import type { FolderDto, NoteDto, NoteListItemDto } from "../lib/tauri";
@@ -84,11 +83,6 @@ export function tabMeta(
       return {
         title: t("app.nav.allNotes"),
         icon: <IconNoteText size={TAB_ICON_SIZE} />,
-      };
-    case "routines":
-      return {
-        title: t("app.nav.routines"),
-        icon: <IconZap size={TAB_ICON_SIZE} />,
       };
     case "dictation":
       return {
