@@ -11,11 +11,11 @@ shell commands, and other important information, read
 ## Project
 
 Clovy is a local-first **Tauri desktop app** for activity, meeting notes,
-dictation and routines. It opens in Today. External agents access its data
+projects and dictation. It opens in Today. External agents access its data
 and tools through the local MCP relay, with protected actions approved in
 Settings > MCP. The frontend is **React** (`src/`), and the native shell is
-**Rust** (`src-tauri/`). Installed CLI engines power routines, note generation
-and activity processing. The app owns persisted history and the common tool
+**Rust** (`src-tauri/`). Installed CLI engines power note generation,
+dictation cleanup and activity processing. The app owns persisted history and the common tool
 gateway; execution failure never silently switches engines. The desktop calls
 **Groq** and **OpenRouter** directly with
 the user's own keys; transcription may instead use the user-installed local
@@ -32,7 +32,7 @@ sharing service, or credit balance. Clovy tools remain available through MCP.
 os-clovy/
 ├── src/                     # React frontend
 │   ├── app/                 # app shell, routing, onboarding, bootstrap
-│   ├── components/          # routine results, settings, onboarding, note-editor, recorder, sidebar, ...
+│   ├── components/          # activity-timeline, settings, onboarding, note-editor, recorder, folders, sidebar, ...
 │   ├── lib/                 # agent runtime contracts, model privacy, Tauri bindings, ...
 │   ├── styles/              # app.css + tokens.css (design tokens)
 │   └── test/                # vitest suites (all frontend tests live here)
@@ -45,7 +45,7 @@ os-clovy/
 │   ├── src/coding_agents/   # read-only ingest of local coding-agent transcripts, blocks, tool-free summaries (docs/coding-agent-sessions.md; tests: `cargo test coding_agents`)
 │   ├── src/day_intelligence/ # distillation + local embeddings, hourly reports, workstreams, day summary/standup, schedule, notifications (docs/day-intelligence.md; tests: `cargo test day_intelligence`)
 │   ├── src/mcp_server/      # Clovy MCP server: `clovy-mcp` stdio relay, authenticated private IPC (macOS Unix socket; Windows named pipe), authenticated external calls, per-action approvals and host-bound tools (docs/mcp-server.md, ADR-0058/0059; tests: `cargo test mcp_server`)
-│   ├── src/chat_engine/     # CLI execution for routines and preserved session history: resume, persisted results, cancel, Clovy tools via MCP (docs/llm-providers.md; tests: `cargo test chat_engine`)
+│   ├── src/chat_engine/     # preserved CLI execution engine and session history infrastructure: resume, persisted results, cancel, Clovy tools via MCP (docs/llm-providers.md; tests: `cargo test chat_engine`)
 │   ├── src/commands.rs      # the Tauri command surface; every command invoked from `src/` must be in `lib.rs` `generate_handler!` (guard: `src/test/tauri-command-registry.test.ts`)
 │   └── native/              # macOS system-audio helper (Swift) + dictation helper + dev launcher (`dev-launcher/`, ADR-0060) + `mac-local-transcriber/` (SwiftPM + FluidAudio + WhisperKit, pinned model manifests under `src-tauri/resources/`, built by `scripts/prepare-local-transcriber.mjs`; plain `cargo` builds bundle only a placeholder, so local transcription needs `pnpm local-transcriber:prepare`)
 ├── docs/                    # see docs/index.md — ADRs, subsystem docs, runbooks, PRDs, QA
@@ -354,8 +354,7 @@ the only remote). Issues and branches use the harness tickets, not `JUN-*`.
   `approval_mode` column has no authority and no setter command. External MCP
   calls use per-operation approval in Settings > MCP. Clarifications require
   a person, and unattended Clovy write requests remain refused.
-  Only Codex + `unrestricted` uses `danger-full-access`, including routines
-  explicitly configured with that mode. Other approval-skipping flags remain
+  Only Codex + `unrestricted` uses `danger-full-access`. Other approval-skipping flags remain
   forbidden. Activity selection of an installed one-shot CLI without a measured
   structured-output level runs the provider test before applying the selection;
   authentication remains an explicit user action (docs/llm-providers.md).
@@ -500,8 +499,7 @@ proc-macro dylibs when Cargo strips build dependencies ("mis-aligned LINKEDIT
 string pool", then `can't find crate for zerofrom_derive`);
 `CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none` avoids it without touching the
 shipped binary; debug proof builds need `CARGO_PROFILE_DEV_BUILD_OVERRIDE_STRIP=none`
-(otherwise `can't find crate for bytemuck_derive`) and the release override too,
-because the computer use driver always compiles in release. Updater artifacts
+(otherwise `can't find crate for bytemuck_derive`). Updater artifacts
 stay off locally (`bundle.createUpdaterArtifacts` is unset), so local builds
 need no updater key; only the release workflow adds
 `src-tauri/tauri.release.conf.json` with the owner's key
