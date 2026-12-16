@@ -28,14 +28,6 @@ O broker SHALL expirar pedidos sem resposta após `APPROVAL_TIMEOUT`, menor que 
 - **THEN** a ferramenta devolve `run_cancelled`, o cartão fica cancelado e nenhum efeito acontece
 - Test: integration — `cancel_agent_run` com CLI falso aguardando a ferramenta
 
-### Requirement: Turnos não assistidos não pedem aprovação
-Para vínculos não assistidos (rotinas), o broker MUST negar imediatamente com `unattended_requires_approval`, sem gravar cartão pendente.
-
-#### Scenario: Rotina tenta escrever
-- **WHEN** uma rotina em CLI chama `save_memory`
-- **THEN** a ferramenta falha com `unattended_requires_approval` e o histórico da rotina registra a recusa
-- Test: integration — vínculo com `attended=false` e banco de memórias inalterado
-
 ### Requirement: Clarificação pelo mesmo mecanismo
 `request_clarification` SHALL criar um pedido de tipo clarificação com pergunta e opções e devolver `{answer}` como resultado da ferramenta quando o usuário responde.
 

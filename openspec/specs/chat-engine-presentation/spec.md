@@ -6,7 +6,7 @@ Define o que a interface mostra sobre o motor do chat e como runtimes e provedor
 ## Requirements
 
 ### Requirement: Ícone de marca dos runtimes e provedores
-Todo lugar da interface que identifica um runtime de agente ou provedor (Configurações de provedores, servidor MCP, fontes de agentes de código, faixa de agentes de código, importação de projetos do Claude Code, cartões que citam o runtime, seletores de modelo) SHALL mostrar o ícone de marca dele em SVG, junto do nome. Marcas sem SVG de licença aberta MUST cair num monograma. Os SVGs MUST vir de fonte com licença registrada.
+Todo lugar da interface que identifica um runtime de agente ou provedor (Configurações de provedores, servidor MCP, fontes de agentes de código, faixa de agentes de código, cartões que citam o runtime, seletores de modelo) SHALL mostrar o ícone de marca dele em SVG, junto do nome. Marcas sem SVG de licença aberta MUST cair num monograma. Os SVGs MUST vir de fonte com licença registrada.
 
 #### Scenario: Seletor de motor
 - **WHEN** o usuário abre o seletor de motor nas configurações de provedores

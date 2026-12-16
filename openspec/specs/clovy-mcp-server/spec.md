@@ -19,7 +19,7 @@ O Clovy SHALL oferecer um servidor MCP por stdio, desligado por padrão, que só
 - Test: integration — conexão sem segredo
 
 ### Requirement: Ferramentas de dados do Clovy
-O servidor SHALL expor, somente leitura, ferramentas com nomes `verb_object`: `search_notes`, `get_note`, `list_dictations`, `list_memories`, e as de atividade `get_activity_timeline`, `search_activity`, `get_activity_stats`, `get_active_session`, `list_app_usage`, `get_session_detail`, `list_coding_agent_sessions`, `get_day_summary`, `get_day_panels`, `get_day_schedule`. Notas, ditados e memórias MUST vir do perfil ativo. A atividade (captura, linha do tempo, blocos de agentes, resumos) é da instalação, sem partição por perfil, como na vista "Hoje" e no agente do app. Ferramentas de atividade MUST existir apenas com a captura ligada e respeitar exclusões, retenção e limites de saída.
+O servidor SHALL expor, somente leitura, ferramentas com nomes `verb_object`: `search_notes`, `get_note`, `list_dictations`, e as de atividade `get_activity_timeline`, `search_activity`, `get_activity_stats`, `get_active_session`, `list_app_usage`, `get_session_detail`, `list_coding_agent_sessions`, `get_day_summary`, `get_day_panels`, `get_day_schedule`. Notas e ditados MUST vir do perfil ativo. A atividade (captura, linha do tempo, blocos de agentes, resumos) é da instalação, sem partição por perfil, como na vista "Hoje". Ferramentas de atividade MUST existir apenas com a captura ligada e respeitar exclusões, retenção e limites de saída.
 
 #### Scenario: Busca de notas pelo Claude Code
 - **WHEN** o Claude Code, configurado com o servidor do Clovy, chama `search_notes` com um termo de uma nota existente
@@ -74,14 +74,6 @@ O servidor SHALL oferecer a turnos vinculados as ferramentas de leitura e altera
 - **THEN** recebe páginas sucessivas com `nextContentOffset` e `nextTextOffset` até o fim, sem perder caracteres
 - Test: unit — banco de teste com textos multibyte longos, comparando a concatenação com o original
 
-### Requirement: Leituras de vault, skills e rotinas
-`get_obsidian_vault`, `list_skills`, `load_skill` e `list_routines` SHALL executar sem aprovação do broker; skills MUST respeitar a habilitação global de `agent_skill_settings`.
-
-#### Scenario: Skill desabilitada
-- **WHEN** um turno vinculado chama `load_skill` com uma skill desabilitada
-- **THEN** a ferramenta recusa e `list_skills` não a lista
-- Test: unit — diretório de skills de teste e habilitação gravada
-
 ### Requirement: Leituras de conectores
 Estas leituras SHALL executar sem aprovação do broker, com o escopo e a revalidação de conta atuais.
 
@@ -101,16 +93,13 @@ Estas ferramentas MUST obter aprovação pelo broker antes de qualquer efeito.
 
 | Grupo | Ferramentas |
 |---|---|
-| Memória | `save_memory`, `forget_memory` |
 | Gravador | `start_recording`, `stop_recording` |
-| Computer use | `computer_use` (a cada chamada) |
-| Rotinas | `create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine` |
 | Interação | `request_clarification` (tipo clarificação); `approve_action` (só turno Claude, para `--permission-prompt-tool`) |
 
 #### Scenario: Escrita aprovada
-- **WHEN** um turno vinculado chama `save_memory` e o usuário aprova o cartão
-- **THEN** a memória é gravada uma vez e a ferramenta devolve o resultado
-- Test: integration — broker real com resposta pelo comando de resolução e leitura do banco
+- **WHEN** uma chamada autorizada pede `start_recording` e o usuário aprova o cartão
+- **THEN** a ação executa uma vez após a aprovação e a ferramenta devolve o resultado
+- Test: integration — broker real com resposta pelo comando de resolução
 
 ### Requirement: Mutações de conectores com broker
 Estas mutações MUST obter aprovação pelo broker antes de qualquer chamada externa.
@@ -127,22 +116,6 @@ Estas mutações MUST obter aprovação pelo broker antes de qualquer chamada ex
 - **THEN** a ferramenta devolve `isError` com `user_denied` e nenhuma chamada ao Google é feita
 - Test: integration — servidor HTTP falso do Google sem requisições registradas
 
-### Requirement: Browser use com a aprovação do próprio broker do navegador
-As 14 ferramentas `start_session`, `close_session`, `navigate`, `snapshot`, `screenshot`, `click`, `fill`, `press`, `back`, `list_tabs`, `open_tab`, `switch_tab`, `close_tab`, `accept_shared_tab` SHALL operar o `BrowserBroker` no contexto assistido do vínculo; ações consequentes MUST usar a fila de aprovação existente do navegador, sem pedido duplicado ao broker de aprovação.
-
-#### Scenario: Clique consequente
-- **WHEN** um turno vinculado clica num botão de envio em origem ainda não permitida
-- **THEN** a ação fica na bandeja de aprovações do navegador e só executa após a resposta
-- Test: integration — transporte falso do broker do navegador
-
-### Requirement: Gateway de MCP do usuário e do Linear
-Para turnos vinculados, o servidor SHALL listar as ferramentas habilitadas dos servidores MCP do usuário e do Linear gerenciado com os nomes `mcp_<servidor>_<tool>` e `mcp_linear_*` e executá-las pelo caminho existente do app (visibilidade, timeout, limite de saída, Seatbelt em sessão `sandboxed`). Ferramentas que a política do servidor marca como exigindo aprovação MUST passar pelo broker.
-
-#### Scenario: Ferramenta do usuário com aprovação
-- **WHEN** um turno chama uma ferramenta de servidor do usuário com aprovação padrão
-- **THEN** o cartão aparece, e só depois de aprovado o servidor recebe a chamada com o header do Keychain
-- Test: integration — servidor MCP HTTP falso que registra headers e chamadas
-
 ### Requirement: Credenciais de MCP ficam no app
 Credenciais, headers e tokens de servidores MCP e conectores MUST permanecer no Keychain e na memória do app e MUST NOT ser escritos em argv, ambiente ou arquivo lido pelo CLI.
 
@@ -155,7 +128,7 @@ Credenciais, headers e tokens de servidores MCP e conectores MUST permanecer no 
 Clientes sem vínculo de turno interno SHALL manter o acesso de leitura existente. Somente conexões externas locais autenticadas pelo relay SHALL poder descobrir e invocar as ferramentas adicionais autorizadas para essa superfície. O host MUST vincular a chamada ao cliente e à autoridade de dados e, quando a operação puder produzir efeito ou custo, exigir aprovação da operação exata. Uma conexão sem identidade externa validada continua limitada à leitura.
 
 #### Scenario: Cliente externo pede gravação
-- **WHEN** um cliente externo autenticado pede para salvar uma memória
+- **WHEN** um cliente externo autenticado pede para criar ou atualizar uma nota
 - **THEN** a ferramenta registra a solicitação com a prévia, escreve apenas após aprovação e devolve o resultado ao mesmo cliente
 
 #### Scenario: Alvo ou autorização muda
@@ -181,7 +154,7 @@ O servidor MUST NOT anunciar nem executar generate_image, edit_image ou generate
 
 #### Scenario: Cliente externo com catálogo antigo
 - **WHEN** um cliente chama um dos três nomes de geração retirados
-- **THEN** recebe erro de ferramenta indisponível sem requisição externa ou alteração de dados, enquanto consultas de notas, rotinas e integrações continuam operantes
+- **THEN** recebe erro de ferramenta indisponível sem requisição externa ou alteração de dados, enquanto consultas de notas, ditados, projetos, atividade e conectores continuam operantes
 
 ### Requirement: Consultas de atividade com cobertura e origem
 O catálogo de leitura SHALL incluir `get_capture_health`, `get_activity_report`, `get_project_history`, `get_focus_patterns`, `get_context_switches`, `get_agent_productivity`, `get_rework_analysis`, `get_behavior_trends` e `get_activity_evidence`. MUST preservar os nomes existentes, escopos do cliente, separação de perfis e exclusões. As novas ferramentas MUST ficar indisponíveis com captura desligada.
@@ -208,3 +181,28 @@ As consultas de período e detalhes com limite de saída SHALL oferecer continua
 - **WHEN** a retenção ou uma regra de privacidade muda entre páginas
 - **THEN** a continuação é invalidada com orientação de reinício, sem vazar dados retirados nem informar sucesso completo
 - Test: integration — revogação, mudança de filtro, inserção concorrente e cliente legado
+
+### Requirement: Leitura de cofre Obsidian
+`get_obsidian_vault` SHALL permanecer disponível para descobrir o cofre Obsidian configurado sem aprovação do broker e sem expor skills ou rotinas retiradas.
+
+#### Scenario: Descoberta do cofre Obsidian
+- **WHEN** um cliente autorizado consulta `get_obsidian_vault` com cofre configurado
+- **THEN** recebe o estado e caminho do cofre sem depender do subsistema de skills
+
+### Requirement: Gateway gerenciado do Linear
+O servidor SHALL continuar anunciando e executando as ferramentas do conector gerenciado do Linear (`mcp_linear_*`) pelo caminho autenticado no app, exigindo aprovação quando aplicável. Servidores MCP personalizados da tabela `agent_mcp_servers` MUST NOT ser anunciados nem executados pelo gateway.
+
+#### Scenario: Linear gerenciado continua ativo sem servidores personalizados
+- **WHEN** um cliente MCP externo autenticado lista ferramentas com Linear conectado e registros antigos em `agent_mcp_servers`
+- **THEN** apenas as ferramentas gerenciadas do Linear (`mcp_linear_*`) são anunciadas e nenhum servidor personalizado do usuário é descoberto ou invocado
+
+### Requirement: Recursos obsoletos retirados do MCP
+O servidor MUST NOT anunciar nem executar ferramentas de memória, rotinas, skills, navegador embutido, uso do computador ou servidores MCP personalizados do usuário. Chamadas diretas a nomes aposentados SHALL falhar como ferramenta indisponível sem produzir efeitos colaterais. As ferramentas de projetos MUST deixar de expor ou aceitar campos de instruções e memória.
+
+#### Scenario: Chamada a ferramenta aposentada
+- **WHEN** um cliente MCP com catálogo antigo chama `list_memories`, `save_memory`, `list_routines`, `create_routine`, `list_skills`, `load_skill`, `navigate`, `start_session` ou `computer_use`
+- **THEN** recebe erro de ferramenta indisponível sem abrir navegador, sem alterar o banco e sem criar pedido de aprovação
+
+#### Scenario: Projetos sem instruções nem memória
+- **WHEN** um cliente MCP consulta `list_projects`, `get_project`, `create_project` ou `update_project`
+- **THEN** o schema e os resultados contêm apenas os metadados de pasta (`id`, `name`, `description`, datas e notas), sem `instructions`, `memoryDisabled` nem `memoryCount`

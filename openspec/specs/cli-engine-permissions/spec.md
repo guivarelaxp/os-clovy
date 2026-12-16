@@ -55,8 +55,8 @@ Turnos Claude SHALL desabilitar a ferramenta interna de perguntas ao usuário qu
 - **THEN** a pergunta aparece como cartão de clarificação do Clovy
 - Test: integration — CLI falso que chama `request_clarification`; smoke real na fase 3
 
-### Requirement: Modo de aprovação derivado do modo de segurança
-O modo de aprovação de cada execução SHALL ser derivado do modo de segurança gravado para essa execução: `unrestricted` dispensa as aprovações das ferramentas do Clovy; `sandboxed` mantém as aprovações. O app MUST NOT oferecer um segundo controle de aprovação. Execuções não assistidas MUST continuar exigindo aprovação, e pedidos de esclarecimento MUST continuar esperando o usuário.
+### Requirement: Modo de aprovação derivado da segurança sem rotinas
+O modo de aprovação de cada execução SHALL ser derivado do modo de segurança gravado para essa execução (`unrestricted` dispensa aprovações das ferramentas do Clovy; `sandboxed` mantém as aprovações), sem segundo controle de aprovação e mantendo pedidos de esclarecimento aguardando o usuário.
 
 #### Scenario: Conversa nova em "Sem restrições"
 - **WHEN** o usuário começa uma conversa em "Sem restrições" e o agente pede uma ferramenta de escrita do Clovy
@@ -65,7 +65,3 @@ O modo de aprovação de cada execução SHALL ser derivado do modo de seguranç
 #### Scenario: Conversa em "Em sandbox"
 - **WHEN** o agente pede uma ferramenta de escrita do Clovy numa conversa em "Em sandbox"
 - **THEN** o cartão de aprovação aparece, mesmo que a conversa tenha um `approval_mode` legado igual a bypass
-
-#### Scenario: Rotina em "Sem restrições"
-- **WHEN** uma rotina sem ninguém assistindo roda em "Sem restrições"
-- **THEN** o broker continua tratando a execução como não assistida, sem aprovação automática
