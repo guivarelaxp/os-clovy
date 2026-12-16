@@ -411,7 +411,9 @@ export default defineMessages({
     "activity.timeline.emptyDay": "No activity recorded for this day.",
     "activity.timeline.capturePausedHint": "Activity capture is currently off.",
 
-    "activity.stats.focused": "Focused",
+    "activity.stats.focused": "Active",
+    "activity.stats.meetings": "Meetings",
+    "activity.stats.agents": "Agents",
     "activity.stats.idle": "Idle",
     "activity.stats.away": "Away",
     "activity.stats.topApps": "Top apps",
@@ -897,7 +899,9 @@ export default defineMessages({
     "activity.timeline.emptyDay": "Nenhuma atividade registrada para este dia.",
     "activity.timeline.capturePausedHint": "A captura de atividade está desativada no momento.",
 
-    "activity.stats.focused": "Focado",
+    "activity.stats.focused": "Ativo",
+    "activity.stats.meetings": "Reuniões",
+    "activity.stats.agents": "Agentes",
     "activity.stats.idle": "Ocioso",
     "activity.stats.away": "Ausente",
     "activity.stats.topApps": "Principais apps",

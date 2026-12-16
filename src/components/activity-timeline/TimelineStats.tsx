@@ -1,12 +1,7 @@
 import { useLocale, useT } from "../../i18n";
 import type { ActivityReport, TimelineStatsDto } from "../../lib/activity-timeline";
 import { AppIcon } from "./AppIcon";
-import {
-  CATEGORY_COLOR_VARS,
-  CATEGORY_LABEL_KEYS,
-  formatCoverage,
-  formatDuration,
-} from "./timeline-utils";
+import { CATEGORY_COLOR_VARS, CATEGORY_LABEL_KEYS, formatDuration } from "./timeline-utils";
 
 type TimelineStatsProps = {
   stats: TimelineStatsDto;
@@ -17,58 +12,55 @@ export function TimelineStats({ stats, report }: TimelineStatsProps) {
   const t = useT();
   const locale = useLocale();
 
-  const totalTrackedMs = Math.max(1, stats.focusedMs + stats.idleMs + stats.awayMs);
+  const active = report?.foregroundMs ?? stats.focusedMs;
+  const idle = report?.idleMs ?? stats.idleMs;
+  const away = report?.awayMs ?? stats.awayMs;
+  const total = active + idle + away;
+  const empty = total === 0 && report?.coverage.basicMs === 0 && report.coverage.recordedDays === 0;
+  const metrics = [
+    ["focused", active, "var(--brand)"],
+    ["idle", idle, "var(--muted-foreground)"],
+    ["away", away, "var(--border)"],
+  ] as const;
+  const parallel = (
+    [
+      ["meetings", report?.meetingMs ?? 0],
+      ["agents", report?.agentMs ?? 0],
+    ] as const
+  ).filter(([, duration]) => duration > 0);
   const maxAppMs = Math.max(1, ...stats.topApps.map((a) => a.durationMs));
 
   return (
     <aside className="timeline-stats-panel" aria-label={t("activity.stats.categories")}>
-      {report ? (
-        <ReportMetrics report={report} />
-      ) : (
-        <div className="timeline-stats-metrics">
-          <div className="timeline-metric-card" data-metric="focused">
-            <span className="timeline-metric-label">{t("activity.stats.focused")}</span>
-            <span className="timeline-metric-value">{formatDuration(stats.focusedMs, locale)}</span>
-            <div className="timeline-metric-bar-track">
-              <div
-                className="timeline-metric-bar-fill"
-                style={{
-                  width: `${(stats.focusedMs / totalTrackedMs) * 100}%`,
-                  backgroundColor: "var(--brand)",
-                }}
-              />
-            </div>
+      <section className="timeline-stats-summary" aria-label={t("activity.report.selected")}>
+        {empty ? (
+          <p>{t("activity.report.noData")}</p>
+        ) : (
+          <div className="timeline-stats-metrics">
+            {metrics.map(([key, duration, backgroundColor]) => (
+              <div key={key} className="timeline-metric-card" data-metric={key}>
+                <span className="timeline-metric-label">{t(`activity.stats.${key}`)}</span>
+                <span className="timeline-metric-value">{formatDuration(duration, locale)}</span>
+                <div className="timeline-metric-bar-track" aria-hidden="true">
+                  <div
+                    className="timeline-metric-bar-fill"
+                    style={{ width: `${(duration / Math.max(1, total)) * 100}%`, backgroundColor }}
+                  />
+                </div>
+              </div>
+            ))}
           </div>
-
-          <div className="timeline-metric-card" data-metric="idle">
-            <span className="timeline-metric-label">{t("activity.stats.idle")}</span>
-            <span className="timeline-metric-value">{formatDuration(stats.idleMs, locale)}</span>
-            <div className="timeline-metric-bar-track">
-              <div
-                className="timeline-metric-bar-fill"
-                style={{
-                  width: `${(stats.idleMs / totalTrackedMs) * 100}%`,
-                  backgroundColor: "var(--muted-foreground)",
-                }}
-              />
-            </div>
+        )}
+        {parallel.length > 0 && (
+          <div className="timeline-stats-parallel">
+            {parallel.map(([key, duration]) => (
+              <span className="timeline-parallel-pill" key={key}>
+                {t(`activity.stats.${key}`)} {formatDuration(duration, locale)}
+              </span>
+            ))}
           </div>
-
-          <div className="timeline-metric-card" data-metric="away">
-            <span className="timeline-metric-label">{t("activity.stats.away")}</span>
-            <span className="timeline-metric-value">{formatDuration(stats.awayMs, locale)}</span>
-            <div className="timeline-metric-bar-track">
-              <div
-                className="timeline-metric-bar-fill"
-                style={{
-                  width: `${(stats.awayMs / totalTrackedMs) * 100}%`,
-                  backgroundColor: "var(--border)",
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
+        )}
+      </section>
       {/* Category Distribution */}
       {stats.categories.length > 0 ? (
         <section className="timeline-stats-section">
@@ -163,98 +155,5 @@ export function TimelineStats({ stats, report }: TimelineStatsProps) {
         </section>
       ) : null}
     </aside>
-  );
-}
-function ReportMetrics({ report }: { report: ActivityReport }) {
-  const t = useT();
-  const locale = useLocale();
-  const c = report.coverage;
-  const duration = (value: number | null) =>
-    value == null ? t("activity.report.unknown") : formatDuration(value, locale);
-  const percent = (value: number | null) =>
-    value == null ? t("activity.report.noTime") : formatCoverage(value, locale);
-  const measured = report.foregroundMs > 0 || c.basicMs > 0 || c.recordedDays > 0;
-  const rows = [
-    ["foreground", report.foregroundMs],
-    ["interaction", report.interactionMs],
-    ["estimated", report.estimatedFocusMs],
-    ["reading", report.readingMs],
-    ["supervision", report.supervisionMs],
-    ["unclassified", report.unclassifiedMs],
-  ] as const;
-  return (
-    <section className="timeline-report" aria-label={t("activity.report.selected")}>
-      <h4 className="timeline-stats-heading">{t("activity.report.selected")}</h4>
-      {measured ? (
-        <dl>
-          {rows.map(([key, value]) => (
-            <div key={key} data-part={key === "reading" || key === "supervision" || undefined}>
-              <dt>{t(`activity.report.${key}`)}</dt>
-              <dd>{duration(value)}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : (
-        <p>{t("activity.report.noData")}</p>
-      )}
-      <dl>
-        <div>
-          <dt>{t("activity.stats.idle")}</dt>
-          <dd>{duration(report.idleMs)}</dd>
-        </div>
-        <div>
-          <dt>{t("activity.stats.away")}</dt>
-          <dd>{duration(report.awayMs)}</dd>
-        </div>
-      </dl>
-      <h4 className="timeline-stats-heading">{t("activity.report.parallel")}</h4>
-      <dl>
-        <div>
-          <dt>{t("activity.report.agent")}</dt>
-          <dd>{duration(report.agentMs)}</dd>
-        </div>
-        <div>
-          <dt>{t("activity.report.meeting")}</dt>
-          <dd>{duration(report.meetingMs)}</dd>
-        </div>
-      </dl>
-      <p>{t("activity.report.parallelHint")}</p>
-      <h4 className="timeline-stats-heading">{t("activity.report.coverage")}</h4>
-      <dl>
-        <div>
-          <dt>{t("activity.report.eligible")}</dt>
-          <dd>{duration(c.eligibleMs)}</dd>
-        </div>
-        {(["basic", "contextual", "content", "combined"] as const).map((key) => (
-          <div key={key}>
-            <dt>{t(`activity.report.${key}`)}</dt>
-            <dd>{percent(c[key])}</dd>
-          </div>
-        ))}
-        {(
-          [
-            ["imported", c.importedOnlyMs],
-            ["excluded", c.excludedMs],
-            ["paused", c.pausedMs],
-            ["failure", c.failureMs],
-            ["missing", c.unknownMs],
-            ["expired", c.expiredMs],
-          ] as const
-        ).map(([key, value]) => (
-          <div key={key}>
-            <dt>{t(`activity.report.${key}`)}</dt>
-            <dd>{duration(value)}</dd>
-          </div>
-        ))}
-        <div>
-          <dt>{t("activity.report.recorded")}</dt>
-          <dd>{c.recordedDays}</dd>
-        </div>
-        <div>
-          <dt>{t("activity.report.partial")}</dt>
-          <dd>{c.partialDays}</dd>
-        </div>
-      </dl>
-    </section>
   );
 }

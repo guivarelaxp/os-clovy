@@ -31,6 +31,59 @@ import {
   type TimelineSessionDto,
 } from "../lib/activity-timeline";
 
+import { TimelineStats } from "../components/activity-timeline/TimelineStats";
+
+function periodReport(start = new Date()): NonNullable<ActivityTimelineDto["report"]> {
+  return {
+    ...mockReadyTimeline.stats,
+    focusedMs: 1800000,
+    idleMs: 0,
+    topApps: [],
+    categories: [],
+    documents: { 101: "Guide.md" },
+    version: 2,
+    revision: 33,
+    foregroundMs: 1800000,
+    interactionMs: 600000,
+    estimatedFocusMs: 1200000,
+    readingMs: 1200000,
+    supervisionMs: 0,
+    meetingMs: 0,
+    agentMs: 1080000,
+    unclassifiedMs: 0,
+    parallel: [
+      {
+        appName: "Runner",
+        startMs: start.getTime(),
+        endMs: start.getTime() + 1080000,
+        signal: "agent",
+        state: "active",
+      },
+    ],
+    coverage: {
+      fromMs: start.getTime(),
+      toMs: start.getTime() + 6000000,
+      contextualMs: 3000000,
+      contextual: 0.5,
+      basicMs: 3600000,
+      contentMs: 2400000,
+      importedMs: 600000,
+      reason: null,
+      eligibleMs: 6000000,
+      excludedMs: 0,
+      failureMs: 0,
+      unknownMs: 2400000,
+      expiredMs: 0,
+      basic: 0.6,
+      content: 0.4,
+      combined: 0.7,
+      importedOnlyMs: 600000,
+      partialDays: 1,
+      recordedDays: 1,
+      pausedMs: 0,
+    },
+  };
+}
 const now = new Date();
 const todayIso = now.toISOString();
 const oneHourAgoIso = new Date(now.getTime() - 3600_000).toISOString();
@@ -181,6 +234,51 @@ describe("ActivityTimelineView", () => {
     vi.clearAllMocks();
   });
 
+  it.each([null, 0])("omits unmeasured activity (%s) and diagnostics", (agentMs) => {
+    applyInterfaceLocale("pt-BR");
+    const report = { ...periodReport(), agentMs, idleMs: 900000, awayMs: 900000 };
+    const { container, rerender } = render(
+      <TimelineStats stats={mockReadyTimeline.stats} report={report} />,
+    );
+    const summary = container.querySelector(".timeline-stats-summary");
+    expect(summary).toHaveTextContent("Ativo30 minOcioso15 minAusente15 min");
+    expect(summary).not.toHaveTextContent(
+      /Agentes|Reuniões|Parcela do tempo elegível|Trace|Interação observada|Desconhecido/,
+    );
+    expect(container.querySelector(".timeline-stats-parallel")).toBeNull();
+    rerender(
+      <TimelineStats
+        stats={mockReadyTimeline.stats}
+        report={{ ...report, meetingMs: 600000, agentMs: 1080000 }}
+      />,
+    );
+    expect(summary).toHaveTextContent("Reuniões 10 minAgentes 18 min");
+    expect(container.querySelector(".timeline-metric-bar-fill")).toHaveStyle({ width: "50%" });
+  });
+
+  it("distinguishes missing records from a measured zero", () => {
+    const data = periodReport();
+    const report = {
+      ...data,
+      foregroundMs: 0,
+      agentMs: null,
+      coverage: { ...data.coverage, recordedDays: 0, basicMs: 0 },
+    };
+    const { container, rerender } = render(
+      <TimelineStats stats={mockReadyTimeline.stats} report={report} />,
+    );
+    expect(screen.getByText("No records for this period")).toBeInTheDocument();
+    expect(container.querySelector(".timeline-stats-metrics")).toBeNull();
+    rerender(
+      <TimelineStats
+        stats={mockReadyTimeline.stats}
+        report={{ ...report, coverage: data.coverage }}
+      />,
+    );
+    expect(container.querySelector(".timeline-stats-metrics")).toHaveTextContent(
+      "Active0mIdle0mAway0m",
+    );
+  });
   it.each([
     "keyboard",
     "pointer",
@@ -209,55 +307,7 @@ describe("ActivityTimelineView", () => {
         topApps: [],
         categories: [],
       },
-      report: {
-        ...mockReadyTimeline.stats,
-        focusedMs: 1800000,
-        idleMs: 0,
-        topApps: [],
-        categories: [],
-        documents: { 101: "Guide.md" },
-        version: 2,
-        revision: 33,
-        foregroundMs: 1800000,
-        interactionMs: 600000,
-        estimatedFocusMs: 1200000,
-        readingMs: 1200000,
-        supervisionMs: 0,
-        meetingMs: 0,
-        agentMs: 1080000,
-        unclassifiedMs: 0,
-        parallel: [
-          {
-            appName: "Runner",
-            startMs: start.getTime(),
-            endMs: start.getTime() + 1080000,
-            signal: "agent",
-            state: "active",
-          },
-        ],
-        coverage: {
-          fromMs: start.getTime(),
-          toMs: start.getTime() + 6000000,
-          contextualMs: 3000000,
-          contextual: 0.5,
-          basicMs: 3600000,
-          contentMs: 2400000,
-          importedMs: 600000,
-          reason: null,
-          eligibleMs: 6000000,
-          excludedMs: 0,
-          failureMs: 0,
-          unknownMs: 2400000,
-          expiredMs: 0,
-          basic: 0.6,
-          content: 0.4,
-          combined: 0.7,
-          importedOnlyMs: 600000,
-          partialDays: 1,
-          recordedDays: 1,
-          pausedMs: 0,
-        },
-      },
+      report: periodReport(start),
     };
     invokeMock.mockImplementation(async (cmd: string) =>
       cmd === "activity_timeline"
@@ -285,12 +335,11 @@ describe("ActivityTimelineView", () => {
     };
     const totals = () => {
       const metrics = screen.getByRole("region", { name: "Selected period" });
-      expect(metrics.textContent).toContain("30m");
-      expect(metrics.textContent).toContain("18m");
-      expect(metrics.textContent).toContain("60%");
-      expect(metrics.textContent).toContain("40%");
-      expect(metrics.textContent).toContain("70%");
-      expect(metrics.textContent).toContain("Trace");
+      expect(metrics.querySelector('[data-metric="focused"]')).toHaveTextContent("Active30m");
+      expect(metrics.querySelector(".timeline-parallel-pill")).toHaveTextContent("Agents 18m");
+      expect(metrics).not.toHaveTextContent(
+        /Meetings|60%|40%|70%|Trace|Unknown|Observed interaction/,
+      );
     };
     totals();
     await activate(screen.getByRole("button", { name: /Visual Studio Code.*15m/ }));
@@ -367,7 +416,7 @@ describe("ActivityTimelineView", () => {
     expect(screen.getAllByText("Research").length).toBeGreaterThan(0);
 
     // Stats numbers
-    expect(screen.getByText("Focused")).toBeInTheDocument();
+    expect(screen.getByText("Active")).toBeInTheDocument();
     expect(screen.getByText("Away")).toBeInTheDocument();
     expect(screen.getByText("Top apps")).toBeInTheDocument();
     expect(screen.getByText("Categories")).toBeInTheDocument();
@@ -482,7 +531,7 @@ describe("ActivityTimelineView", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sessões" }));
 
     // Metrics in pt-BR
-    expect(screen.getByText("Focado")).toBeInTheDocument();
+    expect(screen.getByText("Ativo")).toBeInTheDocument();
     const idleElements = screen.getAllByText("Ocioso");
     expect(idleElements.length).toBeGreaterThan(0);
     expect(screen.getByText("Ausente")).toBeInTheDocument();

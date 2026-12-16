@@ -725,6 +725,36 @@
   gap: var(--sp-5);
 }
 
+.timeline-stats-summary > p {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.timeline-stats-parallel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.timeline-parallel-pill {
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--surface-subtle);
+  color: var(--body-copy);
+  font-size: var(--fs-xs);
+}
+
+.timeline-stats-summary .timeline-metric-card {
+  min-width: 0;
+  padding: var(--sp-2);
+  border-radius: var(--r-md);
+}
+
+.timeline-stats-summary .timeline-metric-value {
+  flex: 1;
+}
+
 .timeline-stats-metrics {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -750,7 +780,6 @@
   font-size: var(--fs-md);
   font-weight: var(--fw-medium);
   color: var(--foreground);
-  font-variant-numeric: tabular-nums;
 }
 
 .timeline-metric-bar-track {
@@ -2018,8 +2047,7 @@
 
 .timeline-report-tools,
 .timeline-axis,
-.timeline-report-line,
-.timeline-report dl > div {
+.timeline-report-line {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -2116,8 +2144,7 @@ button.timeline-report-row[aria-pressed="true"] .timeline-report-line:first-chil
 }
 .timeline-report-line:nth-child(2),
 .timeline-axis,
-.timeline-origin,
-.timeline-report p {
+.timeline-origin {
   color: color-mix(in oklch, var(--foreground) 76%, var(--background));
   font-size: var(--fs-sm);
 }
@@ -2130,31 +2157,6 @@ button.timeline-report-row[aria-pressed="true"] .timeline-report-line:first-chil
   flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--sp-2);
-}
-.timeline-report {
-  font-size: var(--fs-sm);
-}
-.timeline-report dl {
-  margin: var(--sp-2) 0 0;
-}
-.timeline-report dl > div {
-  padding-block: var(--sp-1);
-}
-.timeline-report dd {
-  margin: 0;
-  font-weight: var(--fw-medium);
-}
-.timeline-report [data-part] {
-  padding-left: var(--sp-3);
-}
-.timeline-report p {
-  margin: var(--sp-1) 0;
-  line-height: 1.5;
-}
-.timeline-report .timeline-stats-heading:not(:first-child) {
-  margin-top: var(--sp-4);
-  padding-top: var(--sp-4);
-  border-top: 1px solid var(--border-subtle);
 }
 @media (max-width: 900px) {
   .timeline-report-tools {
